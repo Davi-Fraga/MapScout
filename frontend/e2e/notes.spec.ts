@@ -1,0 +1,50 @@
+import { test, expect } from './fixtures';
+
+test('nota persiste apos refresh, HTML nao executa e retorno preserva contexto', async ({ page }, info) => {
+  const index = info.project.name === 'desktop' ? 53 : 54;
+  const params = new URLSearchParams({ busca: `Empresa de teste ${index}`, cidade: 'Campinas', nivel: String(index % 10), status_lead: 'novo', min_score: '0', ordenacao: 'nome_asc', pagina: '1', limite: '1' });
+  const malicious = `Nota ${info.project.name}\n<script>window.__notesXss=1</script><img src=x onerror="window.__notesXss=2">`;
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`/app/leads?${params}`);
+  await page.getByLabel('Usuário').fill('preview');
+  await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  const listUrl = page.url();
+  const old = await page.request.post(`/api/leads/preview-${index}/notas`, { headers: { Origin: new URL(page.url()).origin }, form: { texto: 'Nota existente do legado' } });
+  expect(old.status()).toBe(200);
+  await page.locator('tbody .company-link').click();
+  await expect(page.getByText('Nota existente do legado', { exact: true })).toBeVisible();
+  const detailUrl = page.url();
+  await page.getByLabel('Nova nota', { exact: true }).fill(malicious);
+  await page.getByRole('button', { name: 'Adicionar nota', exact: true }).click();
+  await expect(page.getByText('Nota adicionada.', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Nova nota', { exact: true })).toHaveValue('');
+  await expect(page.locator('.note-history li')).toHaveCount(2);
+  await expect(page.locator('.note-text').first()).toHaveText(malicious);
+  await expect(page).toHaveURL(detailUrl);
+  const api = await page.request.get(`/api/v1/leads/preview-${index}/notas`);
+  expect(api.status()).toBe(200);
+  const notes = (await api.json()).items;
+  expect(notes[0].texto).toBe(malicious);
+  expect(notes[0].autor).toBe('preview');
+  expect(notes[0].criado_em).toBeTruthy();
+  const forged = await page.request.post(`/api/v1/leads/preview-${index}/notas`, {
+    headers: { Origin: new URL(page.url()).origin }, data: { texto: 'Autor falsificado', autor: 'outro' },
+  });
+  expect(forged.status()).toBe(422);
+  await page.reload();
+  await expect(page.locator('.note-history li')).toHaveCount(2);
+  await expect(page.locator('.note-text').first()).toHaveText(malicious);
+  expect(await page.evaluate(() => Reflect.get(window, '__notesXss'))).toBeUndefined();
+  await expect(page.locator('.note-history script, .note-history img')).toHaveCount(0);
+  await expect(page.locator('.note-meta strong').first()).toHaveText('preview');
+  await expect(page.locator('.note-meta time').first()).toContainText('UTC');
+  await page.locator('.notes-section').screenshot({ path: `test-results/notes-${info.project.name}.png` });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('link', { name: 'Voltar à lista' }).click();
+  await expect(page).toHaveURL(listUrl);
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

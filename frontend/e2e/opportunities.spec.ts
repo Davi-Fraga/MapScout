@@ -1,0 +1,50 @@
+import { test, expect } from './fixtures';
+
+test('oportunidade 404: login, avaliacao, resposta perdida, draft, refresh e retorno', async ({ page, context }, info) => {
+  const index = info.project.name === 'desktop' ? 42 : 32;
+  const leadId = `preview-${index}`;
+  const assessmentPath = `/api/v1/leads/${leadId}/oportunidades`;
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/app/leads?cidade=Campinas&nivel=2&ordenacao=nome_asc&pagina=1&limite=50');
+  await page.getByLabel('Usuário').fill('preview');
+  await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await page.getByRole('link', { name: `Empresa de teste ${index}`, exact: true }).click();
+  const section = page.locator('.opportunities-section');
+  await expect(section.getByText('Nunca avaliado')).toBeVisible();
+  // Let the server persist, then deliberately lose the HTTP response.
+  await page.route(`**/leads/${leadId}/oportunidades/avaliar`, async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    await route.abort('failed');
+  });
+  await section.getByRole('button', { name: 'Avaliar dados registrados' }).click();
+  await expect(section.getByText('Avaliação atual')).toBeVisible();
+  await expect(section.getByRole('button', { name: 'Verificar avaliação antes de repetir' })).toBeVisible();
+  await page.unroute(`**/leads/${leadId}/oportunidades/avaliar`);
+  await section.getByRole('button', { name: 'Verificar avaliação antes de repetir' }).click();
+  const assessment = await (await page.request.get(assessmentPath)).json();
+  await section.getByRole('button', { name: 'Reavaliar dados registrados' }).click();
+  await expect(section.getByRole('button', { name: 'Reavaliar dados registrados' })).toBeEnabled();
+  expect((await (await page.request.get(assessmentPath)).json()).id).toBe(assessment.id);
+  await section.getByRole('button', { name: 'Obter abordagem da oportunidade' }).click();
+  await expect(section.getByLabel('Rascunho WhatsApp')).toBeVisible();
+  const id = assessment.oportunidades[0].id;
+  const cached = await (await page.request.get(`/api/v1/oportunidades/${id}/abordagem`)).json();
+  await section.getByLabel('Rascunho WhatsApp').fill('<img onerror=alert(1)> Ajuste local');
+  await section.getByRole('button', { name: 'Copiar WhatsApp' }).click();
+  await expect(section.getByText('Texto da oportunidade copiado.')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('Ajuste local');
+  const href = new URL((await section.getByRole('link', { name: 'Abrir WhatsApp' }).getAttribute('href'))!);
+  expect(href.searchParams.get('text')).toContain('Ajuste local');
+  expect(await section.locator('img, script').count()).toBe(0);
+  expect(await (await page.request.get(`/api/v1/oportunidades/${id}/abordagem`)).json()).toEqual(cached);
+  const statusBefore = (await (await page.request.get(`/api/v1/leads/${leadId}`)).json()).status_lead;
+  await page.reload();
+  await expect(section.getByLabel('Rascunho WhatsApp')).toHaveValue(cached.abordagem.mensagem_whatsapp);
+  expect((await (await page.request.get(`/api/v1/leads/${leadId}`)).json()).status_lead).toBe(statusBefore);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await section.screenshot({ path: `test-results/opportunity-${info.project.name}.png` });
+  await page.getByRole('link', { name: 'Voltar à lista' }).click();
+  await expect(page).toHaveURL(/cidade=Campinas.*nivel=2.*ordenacao=nome_asc.*pagina=1/);
+});

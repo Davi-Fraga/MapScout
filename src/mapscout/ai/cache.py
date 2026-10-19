@@ -4,40 +4,79 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
+from typing import Literal
 
+from pydantic import ValidationError
 from sqlmodel import Session, col, select
 
-from mapscout.ai.schemas import AbordagemLead
+from mapscout.ai.schemas import AbordagemLead, validar_ancoragem
 from mapscout.db.models import AiCache, Place
 
 
 def calcular_hash_place(place: Place) -> str:
     """Calcula o hash SHA-256 dos campos de entrada do lead."""
-    dados = (
-        f"{place.place_id}|{place.display_name}|{place.website_uri}|"
-        f"{place.presence_level}|{place.presence_evidence}|{place.rating}|"
-        f"{place.user_rating_count}|{place.cidade}"
-    )
-    return hashlib.sha256(dados.encode("utf-8")).hexdigest()
+    dados = {
+        "versao": 2,
+        "entrada": {
+            campo: getattr(place, campo)
+            for campo in (
+                "place_id",
+                "display_name",
+                "website_uri",
+                "presence_level",
+                "presence_evidence",
+                "rating",
+                "user_rating_count",
+                "cidade",
+                "emails",
+                "instagram_url",
+                "facebook_url",
+            )
+        },
+    }
+    entrada = json.dumps(dados, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(entrada.encode("utf-8")).hexdigest()
 
 
-def obter_abordagem_cache(
-    sessao: Session, place_id: str, hash_entrada: str
-) -> AbordagemLead | None:
-    """Recupera a abordagem em cache para o par (place_id, hash) se existir."""
-    consulta = select(AiCache).where(
-        col(AiCache.place_id) == place_id,
-        col(AiCache.hash_entrada) == hash_entrada,
+@dataclass(frozen=True)
+class ConsultaCache:
+    """Consulta sem escrita, distinguindo ausencia de cache incompativel."""
+
+    estado: Literal["cache_valido", "ausente", "cache_invalido"]
+    abordagem: AbordagemLead | None = None
+
+
+def consultar_abordagem_cache(sessao: Session, place: Place) -> ConsultaCache:
+    """Le somente cache atual e revalida schema e ancoragem contra o Place."""
+    consulta = (
+        select(AiCache)
+        .where(
+            col(AiCache.place_id) == place.place_id,
+            col(AiCache.hash_entrada) == calcular_hash_place(place),
+        )
+        .order_by(col(AiCache.id).desc())
     )
     registro = sessao.exec(consulta).first()
     if registro is None:
-        return None
-
+        antigo = sessao.exec(
+            select(AiCache).where(
+                col(AiCache.place_id) == place.place_id,
+            )
+        ).first()
+        return ConsultaCache("cache_invalido" if antigo else "ausente")
     try:
-        dados = json.loads(registro.resposta_json)
-        return AbordagemLead(**dados)
-    except Exception:
-        return None
+        abordagem = AbordagemLead.model_validate_json(registro.resposta_json)
+    except ValidationError:
+        return ConsultaCache("cache_invalido")
+    if not validar_ancoragem(abordagem, place):
+        return ConsultaCache("cache_invalido")
+    return ConsultaCache("cache_valido", abordagem)
+
+
+def obter_abordagem_cache(sessao: Session, place: Place) -> AbordagemLead | None:
+    """Recupera somente uma abordagem compativel e ancorada no registro atual."""
+    return consultar_abordagem_cache(sessao, place).abordagem
 
 
 def salvar_abordagem_cache(

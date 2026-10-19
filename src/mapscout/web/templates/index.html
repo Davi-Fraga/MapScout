@@ -45,7 +45,7 @@
     <form 
         hx-get="/partials/leads" 
         hx-trigger="input, change" 
-        hx-target="#leads-tabela-container" 
+        hx-target="#view-container"
         hx-swap="innerHTML"
         class="filter-grid"
     >
@@ -141,13 +141,19 @@
 
 <!-- Container Dinâmico da Visualização Selecionada -->
 <div id="view-container">
-    <div class="table-card" id="leads-tabela-container">
-        {% include "partials/tabela_leads.html" %}
-    </div>
+    {% include "partials/tabela_leads.html" %}
 </div>
 
 <script>
+    const initialFilters = {{ filtros_entrada | tojson }};
+    for (const [name, value] of Object.entries(initialFilters)) {
+        const field = document.querySelector('.filter-grid').elements.namedItem(name);
+        if (field && value !== null) field.value = String(value);
+    }
     let modoAtual = 'tabela';
+    document.querySelector('.filter-grid').addEventListener('htmx:configRequest', (event) => {
+        event.detail.path = modoAtual === 'kanban' ? '/partials/kanban' : '/partials/leads';
+    });
     function alternarVisualizacao(modo) {
         modoAtual = modo;
         const tabTab = document.getElementById('tab-tabela');
@@ -155,12 +161,14 @@
         if (modo === 'tabela') {
             tabTab.classList.add('active');
             tabKan.classList.remove('active');
-            htmx.ajax('GET', '/partials/leads', '#view-container');
         } else {
             tabKan.classList.add('active');
             tabTab.classList.remove('active');
-            htmx.ajax('GET', '/partials/kanban', '#view-container');
         }
+        htmx.ajax('GET', modo === 'tabela' ? '/partials/leads' : '/partials/kanban', {
+            target: '#view-container',
+            values: Object.fromEntries(new FormData(document.querySelector('.filter-grid')))
+        });
     }
 </script>
 {% endblock %}

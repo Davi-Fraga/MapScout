@@ -26,6 +26,8 @@
                 <button 
                     class="btn btn-secondary btn-sm"
                     hx-post="/api/jobs/cancelar"
+                    hx-vals='{{ {"execucao_id": task.execucao_id} | tojson }}'
+                    hx-confirm="Solicitar cancelamento desta varredura?"
                     hx-swap="none"
                     style="color: var(--accent-red); border-color: rgba(239, 68, 68, 0.3);"
                 >

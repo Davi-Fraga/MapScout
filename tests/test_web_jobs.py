@@ -6,6 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
 from mapscout.auth import COOKIE_NAME, gerar_token_sessao
@@ -15,10 +16,14 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def configurar_sessao_teste(sessao: Session) -> Iterator[None]:
+def configurar_sessao_teste(
+    sessao: Session, engine_memoria: Engine, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
     """Sobrescreve a dependência de sessão do FastAPI para usar a fixture em memória."""
     app.dependency_overrides[obter_sessao] = lambda: sessao
+    monkeypatch.setattr("mapscout.web.app._engine", engine_memoria)
     client.cookies.set(COOKIE_NAME, gerar_token_sessao("admin"))
+    client.headers["Origin"] = "http://testserver"
     yield
     client.cookies.clear()
     app.dependency_overrides.clear()
@@ -48,25 +53,44 @@ def test_modal_automacoes_endpoint() -> None:
     assert "APScheduler" in response.text
 
 
-def test_enriquecer_job_endpoint() -> None:
+def test_enriquecer_job_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifica disparo de enriquecimento via requisição POST."""
+    monkeypatch.setattr(
+        "mapscout.web.app.gerenciador_tarefas.iniciar_enriquecimento",
+        lambda **kwargs: True,
+    )
     response = client.post("/api/jobs/enriquecer")
     assert response.status_code == 200
     assert "job-status-banner" in response.text
 
 
-def test_cancelar_job_endpoint() -> None:
+def test_cancelar_job_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifica cancelamento de job via requisição POST."""
-    response = client.post("/api/jobs/cancelar")
+    monkeypatch.setattr("mapscout.web.app.gerenciador_tarefas.execucao_id", "teste")
+    monkeypatch.setattr(
+        "mapscout.web.app.gerenciador_tarefas.cancelar", lambda identidade: True
+    )
+    response = client.post("/api/jobs/cancelar", data={"execucao_id": "teste"})
     assert response.status_code == 200
     assert "job-status-banner" in response.text
 
 
-def test_disparar_automacao_endpoint() -> None:
+def test_disparar_automacao_endpoint(engine_memoria: Engine) -> None:
     """Verifica execução manual de rotina de conformidade."""
-    response = client.post("/api/automacoes/conformidade_google/executar")
+    from mapscout.tasks.scheduler import consultar_automacoes
+
+    with TestClient(app, headers={"Origin": "http://testserver"}) as cli:
+        cli.cookies.set(COOKIE_NAME, gerar_token_sessao("admin"))
+        response = cli.post(
+            "/api/automacoes/conformidade_google/executar",
+            data={
+                "confirmar": "true",
+                "processo_id": consultar_automacoes()["processo_id"],
+            },
+        )
     assert response.status_code == 200
-    assert "sucesso" in response.text.lower()
+    assert "Refresh cadastral não implementado" in response.text
+    assert "datas de checagem foram preservadas" in response.text
 
 
 def test_favicon_endpoint() -> None:

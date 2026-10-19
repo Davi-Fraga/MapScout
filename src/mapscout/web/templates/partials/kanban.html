@@ -49,14 +49,15 @@
                 </div>
 
                 <div class="kanban-card-actions">
-                    {% if item.link_whatsapp %}
+                    {% if item.link_whatsapp | safe_external_url %}
                     <a 
-                        href="{{ item.link_whatsapp }}" 
+                        href="{{ item.link_whatsapp | safe_external_url }}"
                         target="_blank" 
                         class="btn btn-whatsapp-sm" 
                         hx-post="/api/leads/{{ p.place_id }}/status"
                         hx-vals='{"status": "contatado"}'
                         hx-target="#view-container"
+                        hx-include=".filter-grid"
                         title="Abrir WhatsApp e marcar como Contatado"
                     >
                         <i data-lucide="message-circle" class="lucide-icon-xs"></i>
@@ -81,6 +82,7 @@
                         hx-post="/api/leads/{{ p.place_id }}/status"
                         hx-target="#view-container"
                         name="status"
+                        hx-include=".filter-grid"
                     >
                         <option value="novo" {% if p.status_lead == "novo" %}selected{% endif %}>Mover: Novo Lead</option>
                         <option value="contatado" {% if p.status_lead == "contatado" %}selected{% endif %}>Mover: Contatado</option>

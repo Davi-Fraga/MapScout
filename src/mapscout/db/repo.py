@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, time, timedelta
 
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, col, func, select
 
 from mapscout.collect.jobs import EstadoJob, GridLog, SearchJob
@@ -20,9 +22,43 @@ from mapscout.db.models import (
 from mapscout.dominios import e_compartilhado
 from mapscout.normalize.domain import dominio_registravel
 from mapscout.normalize.phone import normalizar_telefone
-from mapscout.sources.places_api import PlaceResposta, RegistroChamada
+from mapscout.sources.places_api import (
+    ENDPOINT,
+    PlaceResposta,
+    QuotaAtingidaError,
+    RegistroChamada,
+)
 
 CAMPOS_PRESERVADOS = frozenset({"place_id", "coletado_em", "checado_em"})
+_CAMPOS_PLACES = (
+    "display_name",
+    "formatted_address",
+    "latitude",
+    "longitude",
+    "cidade",
+    "national_phone_number",
+    "website_uri",
+    "rating",
+    "user_rating_count",
+    "business_status",
+    "google_maps_uri",
+    "types",
+    "primary_type_display_name",
+)
+_SINAIS_SITE = (
+    "presence_level",
+    "presence_evidence",
+    "website_status_code",
+    "has_ssl",
+    "has_mobile_viewport",
+    "copyright_year",
+    "emails",
+    "instagram_url",
+    "facebook_url",
+    "whatsapp_url",
+    "tech_detected",
+    "enriquecido_em",
+)
 
 
 def place_de_resposta(resposta: PlaceResposta, cidade: str | None = None) -> Place:
@@ -59,9 +95,14 @@ def upsert_place(sessao: Session, place: Place, agora: datetime | None = None) -
         sessao.add(place)
         return True
 
-    novos = place.model_dump(exclude=set(CAMPOS_PRESERVADOS))
-    for campo, valor in novos.items():
-        setattr(existente, campo, valor)
+    url_mudou = existente.website_uri != place.website_uri
+    for campo in _CAMPOS_PLACES:
+        setattr(existente, campo, getattr(place, campo))
+    if url_mudou:
+        for campo in _SINAIS_SITE:
+            setattr(existente, campo, None)
+        if not place.website_uri or not place.website_uri.strip():
+            existente.presence_level = 0
     existente.checado_em = instante
     sessao.add(existente)
     return False
@@ -78,6 +119,43 @@ def registrar_api_call(sessao: Session, registro: RegistroChamada) -> ApiCall:
     )
     sessao.add(linha)
     return linha
+
+
+def reservar_api_call(engine: Engine, teto: int, field_mask: str) -> int:
+    """Reserva quota atomicamente no SQLite antes da tentativa."""
+    with Session(engine) as sessao:
+        if engine.dialect.name != "sqlite":
+            raise RuntimeError("Reserva de quota requer o backend SQLite do projeto")
+        sessao.execute(text("BEGIN IMMEDIATE"))
+        if chamadas_hoje(sessao) >= teto:
+            raise QuotaAtingidaError("Teto diario atingido")
+        linha = registrar_api_call(
+            sessao, RegistroChamada(ENDPOINT, agora_utc(), 0, field_mask, 0)
+        )
+        sessao.flush()
+        assert linha.id is not None
+        identificador = linha.id
+        sessao.commit()
+        return identificador
+
+
+def concluir_api_call(
+    engine: Engine, identificador: int, registro: RegistroChamada
+) -> None:
+    """Finaliza reserva com HTTP real ou -1 para transporte interrompido."""
+    with Session(engine) as sessao:
+        linha = sessao.get(ApiCall, identificador)
+        if linha is None:
+            raise RuntimeError("Reserva de auditoria inexistente")
+        linha.status_code = registro.status_code
+        linha.qtd_resultados = registro.qtd_resultados
+        sessao.add(linha)
+        sessao.commit()
+
+
+def obter_celula(sessao: Session, celula_id: str, categoria: str) -> GridLog | None:
+    """Consulta inclusive saturacao/nivel para reconstruir subdivisoes na retomada."""
+    return sessao.get(GridLog, (celula_id, categoria))
 
 
 def listar_places(sessao: Session, limite: int = 5) -> list[Place]:
@@ -126,28 +204,61 @@ def adicionar_blocklist(
     return linha
 
 
-def esta_bloqueado(sessao: Session, place: Place) -> Blocklist | None:
+BloqueiosIndexados = tuple[
+    dict[str, Blocklist], dict[str, Blocklist], dict[str, Blocklist]
+]
+
+
+def indexar_bloqueios(sessao: Session) -> BloqueiosIndexados:
+    """Carrega identificadores uma vez para selecoes locais, sem alterar politica."""
+    indices: BloqueiosIndexados = ({}, {}, {})
+    for registro in sessao.exec(select(Blocklist).order_by(col(Blocklist.id))):
+        for indice, valor in zip(
+            indices,
+            (registro.place_id, registro.dominio, registro.telefone_e164),
+            strict=True,
+        ):
+            if valor:
+                indice.setdefault(valor, registro)
+    return indices
+
+
+def esta_bloqueado(
+    sessao: Session, place: Place, *, indices: BloqueiosIndexados | None = None
+) -> Blocklist | None:
     """Devolve a linha da blocklist que barra este registro, ou None se liberado."""
     if place.place_id:
-        por_id = sessao.exec(
-            select(Blocklist).where(col(Blocklist.place_id) == place.place_id)
-        ).first()
+        por_id = (
+            indices[0].get(place.place_id)
+            if indices is not None
+            else sessao.exec(
+                select(Blocklist).where(col(Blocklist.place_id) == place.place_id)
+            ).first()
+        )
         if por_id is not None:
             return por_id
 
     dominio = dominio_registravel(place.website_uri)
     if dominio and not e_compartilhado(dominio):
-        por_dominio = sessao.exec(
-            select(Blocklist).where(col(Blocklist.dominio) == dominio)
-        ).first()
+        por_dominio = (
+            indices[1].get(dominio)
+            if indices is not None
+            else sessao.exec(
+                select(Blocklist).where(col(Blocklist.dominio) == dominio)
+            ).first()
+        )
         if por_dominio is not None:
             return por_dominio
 
     e164, _tipo = normalizar_telefone(place.national_phone_number)
     if e164:
-        por_telefone = sessao.exec(
-            select(Blocklist).where(col(Blocklist.telefone_e164) == e164)
-        ).first()
+        por_telefone = (
+            indices[2].get(e164)
+            if indices is not None
+            else sessao.exec(
+                select(Blocklist).where(col(Blocklist.telefone_e164) == e164)
+            ).first()
+        )
         if por_telefone is not None:
             return por_telefone
 
@@ -265,7 +376,29 @@ def listar_places_para_enriquecer(
 
 def salvar_place_enriquecido(sessao: Session, place: Place) -> None:
     """Atualiza os campos de diagnóstico e enriquecimento de um Place no banco."""
-    sessao.add(place)
+    atual = sessao.get(Place, place.place_id)
+    if atual is None:
+        raise ValueError("Lead inexistente para enriquecimento")
+    if atual.website_uri != place.website_uri:
+        raise ValueError(
+            "URL alterada durante o enriquecimento; diagnostico descartado"
+        )
+    for campo in (
+        "presence_level",
+        "presence_evidence",
+        "website_status_code",
+        "has_ssl",
+        "has_mobile_viewport",
+        "copyright_year",
+        "emails",
+        "instagram_url",
+        "facebook_url",
+        "whatsapp_url",
+        "tech_detected",
+        "enriquecido_em",
+    ):
+        setattr(atual, campo, getattr(place, campo))
+    sessao.add(atual)
     sessao.commit()
 
 
@@ -392,6 +525,6 @@ def listar_notas_lead(sessao: Session, place_id: str) -> list[LeadNote]:
     consulta = (
         select(LeadNote)
         .where(col(LeadNote.place_id) == place_id)
-        .order_by(col(LeadNote.criado_em).desc())
+        .order_by(col(LeadNote.criado_em).desc(), col(LeadNote.id).desc())
     )
     return list(sessao.exec(consulta).all())

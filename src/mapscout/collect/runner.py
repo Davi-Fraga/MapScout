@@ -5,25 +5,25 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 from sqlalchemy.engine import Engine
 
 from mapscout.collect.grid import Celula, subdividir
 from mapscout.collect.jobs import EstadoJob
+from mapscout.collect.orcamento import OrcamentoPlaces
 from mapscout.config import LIMIAR_SATURACAO, rate_limit_rps, teto_chamadas_dia
 from mapscout.db.repo import (
-    celula_ja_executada,
     chamadas_hoje,
     marcar_job,
+    obter_celula,
     place_de_resposta,
-    registrar_api_call,
     registrar_celula,
     upsert_place,
 )
 from mapscout.db.session import abrir_sessao
-from mapscout.sources.places_api import Dormir, buscar_texto
+from mapscout.sources.places_api import Dormir, QuotaAtingidaError, buscar_texto
 
 
 @dataclass
@@ -39,6 +39,7 @@ class ResultadoVarredura:
     novos: int = 0
     chamadas: int = 0
     celulas_saturadas: list[str] = field(default_factory=list)
+    leads_afetados: set[str] = field(default_factory=set)
 
 
 def _nunca_parar() -> bool:
@@ -63,10 +64,17 @@ async def varrer(
     """Percorre as células, subdividindo as saturadas e pulando as já executadas."""
     limite_rps = rps if rps is not None else rate_limit_rps()
     teto = teto_dia if teto_dia is not None else teto_chamadas_dia()
-    pausa = 1.0 / limite_rps if limite_rps > 0 else 0.0
+    orcamento = OrcamentoPlaces(engine, teto, limite_rps, dormir)
 
     resultado = ResultadoVarredura(job_id=job_id, estado=EstadoJob.RUNNING)
     fila: deque[Celula] = deque(celulas)
+    enfileiradas = {celula.id for celula in celulas}
+
+    def enfileirar_filhas(celula: Celula) -> None:
+        for filha in subdividir(celula):
+            if filha.id not in enfileiradas:
+                enfileiradas.add(filha.id)
+                fila.append(filha)
 
     while fila:
         if deve_parar():
@@ -76,7 +84,10 @@ async def varrer(
         celula = fila.popleft()
 
         with abrir_sessao(engine) as sessao:
-            if celula_ja_executada(sessao, celula.id, categoria):
+            registro_celula = obter_celula(sessao, celula.id, categoria)
+            if registro_celula is not None:
+                if registro_celula.saturada:
+                    enfileirar_filhas(replace(celula, nivel=registro_celula.nivel))
                 resultado.celulas_puladas += 1
                 if ao_progredir:
                     ao_progredir(
@@ -91,30 +102,41 @@ async def varrer(
                 resultado.estado = EstadoJob.PAUSED_QUOTA
                 break
 
-        if resultado.celulas_visitadas > 0 and pausa > 0:
-            await dormir(pausa)
-
         try:
             busca = await buscar_texto(
                 texto=f"{categoria} em {cidade}",
                 retangulo=celula.para_retangulo(),
                 cliente=cliente,
                 dormir=dormir,
+                controle=orcamento,
             )
+        except QuotaAtingidaError:
+            resultado.estado = EstadoJob.PAUSED_QUOTA
+            break
         except KeyboardInterrupt:
-            # Nada foi cobrado nem gravado para esta célula: ela volta na retomada.
+            # A celula incompleta volta; tentativas HTTP permanecem na auditoria.
             resultado.estado = EstadoJob.CANCELLED
             break
+        finally:
+            resultado.chamadas = orcamento.chamadas
+            if ao_progredir:
+                ao_progredir(
+                    resultado.celulas_visitadas + resultado.celulas_puladas,
+                    resultado.celulas_visitadas
+                    + resultado.celulas_puladas
+                    + len(fila)
+                    + 1,
+                    resultado,
+                )
 
         saturada = len(busca.places) >= LIMIAR_SATURACAO
 
         # Uma transação por célula: ou a célula inteira ficou registrada, ou nada.
         with abrir_sessao(engine) as sessao:
             for resposta in busca.places:
+                resultado.leads_afetados.add(resposta.id)
                 if upsert_place(sessao, place_de_resposta(resposta, cidade)):
                     resultado.novos += 1
-            for chamada in busca.chamadas:
-                registrar_api_call(sessao, chamada)
             registrar_celula(
                 sessao,
                 celula_id=celula.id,
@@ -128,14 +150,13 @@ async def varrer(
 
         resultado.celulas_visitadas += 1
         resultado.total_bruto += len(busca.places)
-        resultado.chamadas += len(busca.chamadas)
 
         if saturada:
             filhas = subdividir(celula)
             if filhas:
                 resultado.celulas_subdivididas += 1
                 resultado.celulas_saturadas.append(celula.id)
-                fila.extend(filhas)
+                enfileirar_filhas(celula)
 
         if ao_progredir:
             ao_progredir(

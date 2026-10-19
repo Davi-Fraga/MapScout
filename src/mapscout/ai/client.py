@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from sqlmodel import Session
 
 from mapscout.ai.cache import (
@@ -13,12 +15,27 @@ from mapscout.ai.schemas import AbordagemLead, validar_ancoragem
 from mapscout.db.models import Place
 
 
+class AncoragemError(ValueError):
+    """Geracao rejeitada pela validacao de ancoragem existente."""
+
+
 def _gerar_copy_deterministica(place: Place) -> AbordagemLead:
     """Gera abordagem de alta conversão ancorada nos dados reais do lead."""
     nome = place.display_name
     cidade_str = f" em {place.cidade}" if place.cidade else ""
-    evidencia = place.presence_evidence or "ausência de site oficial"
-    nivel = place.presence_level if place.presence_level is not None else 0
+    site_cadastrado = bool(place.website_uri and place.website_uri.strip())
+    evidencia = place.presence_evidence or (
+        "site cadastrado no perfil do Google"
+        if site_cadastrado
+        else "ausência de site oficial"
+    )
+    nivel = (
+        place.presence_level
+        if place.presence_level is not None
+        else None
+        if site_cadastrado
+        else 0
+    )
 
     if nivel == 0:
         gancho = "Ausência de site oficial no perfil do Google"
@@ -107,20 +124,30 @@ def gerar_rascunho_abordagem(
     place: Place, *, sessao: Session | None = None
 ) -> AbordagemLead:
     """Gera abordagem comercial personalizada com cache e validação estrita."""
+    abordagem, _ = obter_ou_gerar_abordagem(place, sessao=sessao)
+    return abordagem
+
+
+def obter_ou_gerar_abordagem(
+    place: Place,
+    *,
+    sessao: Session | None = None,
+) -> tuple[AbordagemLead, Literal["cache_valido", "gerada"]]:
+    """Reutiliza cache validado ou gera o mesmo texto, informando sua origem."""
     hash_entrada = calcular_hash_place(place)
 
     if sessao is not None:
-        em_cache = obter_abordagem_cache(sessao, place.place_id, hash_entrada)
+        em_cache = obter_abordagem_cache(sessao, place)
         if em_cache is not None:
-            return em_cache
+            return em_cache, "cache_valido"
 
     abordagem = _gerar_copy_deterministica(place)
 
     if not validar_ancoragem(abordagem, place):
         msg_erro = f"Abordagem violou ancoragem para o place {place.place_id}"
-        raise ValueError(msg_erro)
+        raise AncoragemError(msg_erro)
 
     if sessao is not None:
         salvar_abordagem_cache(sessao, place.place_id, hash_entrada, abordagem)
 
-    return abordagem
+    return abordagem, "gerada"

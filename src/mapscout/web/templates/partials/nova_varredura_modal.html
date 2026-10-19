@@ -16,7 +16,7 @@
             hx-post="/api/jobs/varrer" 
             hx-target="#job-status-banner" 
             hx-swap="outerHTML"
-            hx-on::after-request="fecharModal()"
+            hx-on::after-request="if (event.detail.successful) fecharModal()"
             style="display: flex; flex-direction: column; gap: 16px; margin-top: 14px;"
         >
             <!-- Categoria -->

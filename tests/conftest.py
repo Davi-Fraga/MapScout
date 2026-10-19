@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,23 @@ from sqlmodel import Session
 from mapscout.db.session import criar_tabelas
 from mapscout.sources.places_api import ENDPOINT, Dormir
 
+# The app creates its engine during test collection, before fixtures can run.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def rede_externa_bloqueada(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bloqueia transportes externos nos testes locais de lotes."""
+    import httpx
+
+    def negar(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Rede externa proibida no lote local")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", negar)
+    monkeypatch.setattr(httpx.AsyncClient, "request", negar)
 
 
 @pytest.fixture
@@ -83,3 +100,9 @@ def sessao(engine_memoria: Engine) -> Iterator[Session]:
 def api_key_falsa(monkeypatch: pytest.MonkeyPatch) -> None:
     """Garante uma chave de API no ambiente sem tocar em .env."""
     monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("MAPSCOUT_SECRET_KEY", "chave-de-sessao-exclusiva-dos-testes")
+    monkeypatch.setenv("MAPSCOUT_USERS", "admin:admin123")
+    from mapscout.web import app as modulo_app
+    from mapscout.web.security import LoginLimiter
+
+    monkeypatch.setattr(modulo_app, "login_limiter", LoginLimiter())

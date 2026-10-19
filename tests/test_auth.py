@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from mapscout.auth import (
     COOKIE_NAME,
@@ -12,16 +13,61 @@ from mapscout.auth import (
     validar_token_sessao,
     verificar_credenciais,
 )
-from mapscout.web.app import app
+from mapscout.web.app import app, obter_sessao
 
-client = TestClient(app, follow_redirects=False)
+client = TestClient(
+    app, follow_redirects=False, headers={"Origin": "http://testserver"}
+)
 
 
-def test_obter_usuarios_padrao() -> None:
-    """Verifica que na ausência de configuração existe o usuário padrão admin."""
-    usuarios = obter_usuarios_autorizados()
-    assert "admin" in usuarios
-    assert usuarios["admin"] == "admin123"
+@pytest.mark.parametrize("valor", [None, "", "invalido", "admin:"])
+def test_obter_usuarios_sem_configuracao(
+    monkeypatch: pytest.MonkeyPatch, valor: str | None
+) -> None:
+    if valor is None:
+        monkeypatch.delenv("MAPSCOUT_USERS", raising=False)
+    else:
+        monkeypatch.setenv("MAPSCOUT_USERS", valor)
+    assert obter_usuarios_autorizados() == {}
+    assert verificar_credenciais("admin", "admin123") is False
+
+
+def test_sessao_sem_chave(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = gerar_token_sessao("admin")
+    monkeypatch.delenv("MAPSCOUT_SECRET_KEY", raising=False)
+    assert validar_token_sessao(token) is None
+    with pytest.raises(RuntimeError, match="MAPSCOUT_SECRET_KEY"):
+        gerar_token_sessao("admin")
+
+
+def test_chave_publica_antiga_nao_autoriza(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MAPSCOUT_SECRET_KEY", raising=False)
+    token = gerar_token_sessao(
+        "admin", chave="mapscout-secret-chave-padrao-producao-substitua-se-quiser"
+    )
+    assert validar_token_sessao(token) is None
+
+
+@pytest.mark.parametrize("esquema", ["http", "https"])
+def test_cookie_seguro_em_https(esquema: str) -> None:
+    cli = TestClient(
+        app,
+        base_url=f"{esquema}://testserver",
+        follow_redirects=False,
+        headers={"Origin": f"{esquema}://testserver"},
+    )
+    response = cli.post("/login", data={"usuario": "admin", "senha": "admin123"})
+    cookie = response.headers["set-cookie"]
+    assert "HttpOnly" in cookie
+    assert "SameSite=lax" in cookie
+    assert ("Secure" in cookie) == (esquema == "https")
+
+
+def test_login_sem_chave_configurada(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MAPSCOUT_SECRET_KEY", raising=False)
+    response = client.post("/login", data={"usuario": "admin", "senha": "admin123"})
+    assert response.status_code == 503
+    assert COOKIE_NAME not in response.cookies
 
 
 def test_obter_usuarios_variavel_ambiente(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,15 +119,20 @@ def test_redirecionamento_htmx_sem_login() -> None:
 
 def test_login_falha() -> None:
     """Testa submissão com credenciais inválidas."""
-    cli = TestClient(app, follow_redirects=False)
+    cli = TestClient(
+        app, follow_redirects=False, headers={"Origin": "http://testserver"}
+    )
     response = cli.post("/login", data={"usuario": "admin", "senha": "senhaerrada"})
     assert response.status_code == 401
     assert "Usuário ou senha incorretos" in response.text
 
 
-def test_login_sucesso_e_logout() -> None:
+def test_login_sucesso_e_logout(sessao: Session) -> None:
     """Testa fluxo completo de login, acesso autenticado e logout."""
-    cli = TestClient(app, follow_redirects=False)
+    cli = TestClient(
+        app, follow_redirects=False, headers={"Origin": "http://testserver"}
+    )
+    app.dependency_overrides[obter_sessao] = lambda: sessao
     # 1. Login com credencial padrão
     response_login = cli.post("/login", data={"usuario": "admin", "senha": "admin123"})
     assert response_login.status_code == 303
@@ -91,12 +142,17 @@ def test_login_sucesso_e_logout() -> None:
     cookie_val = response_login.cookies[COOKIE_NAME]
 
     # 2. Acesso ao painel com o cookie de sessão
-    cli.cookies.set(COOKIE_NAME, cookie_val)
+    assert cookie_val
     response_painel = cli.get("/")
     assert response_painel.status_code == 200
     assert "MapScout" in response_painel.text
 
     # 3. Logout
     response_logout = cli.get("/logout")
+    assert response_logout.status_code == 200
+    assert "set-cookie" not in response_logout.headers
+    assert COOKIE_NAME in cli.cookies
+    response_logout = cli.post("/logout")
     assert response_logout.status_code == 303
     assert response_logout.headers["location"] == "/login"
+    app.dependency_overrides.clear()

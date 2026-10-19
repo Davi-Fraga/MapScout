@@ -1,0 +1,57 @@
+import { test, expect } from './fixtures';
+
+test('status persiste e sincroniza lista, detalhe e dashboard', async ({ page }, info) => {
+  const index = info.project.name === 'desktop' ? 58 : 59;
+  const params = new URLSearchParams({ busca: `Empresa de teste ${index}`, cidade: 'Santos', min_score: '0', ordenacao: 'nome_asc', pagina: '1', limite: '1' });
+  await page.goto(`/app/leads?${params}`);
+  await page.getByLabel('Usuário').fill('preview');
+  await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  const listUrl = page.url();
+  const dashboardBefore = await (await page.request.get('/api/v1/dashboard')).json();
+  await page.locator('tbody .company-link').click();
+  await expect(page.locator('.detail-summary .status')).toHaveText('Novo');
+  await page.getByLabel('Status desejado').selectOption('contatado');
+  const dashboardRefetch = page.waitForResponse((response) => response.url().endsWith('/api/v1/dashboard') && response.request().method() === 'GET');
+  await page.getByRole('button', { name: 'Salvar status' }).click();
+  await expect(page.getByText('Status atualizado.', { exact: true })).toBeVisible();
+  await expect(page.locator('.detail-summary .status')).toHaveText('Contatado');
+  const refreshed = await (await dashboardRefetch).json();
+  expect(refreshed.em_prospeccao).toBe(dashboardBefore.em_prospeccao + 1);
+  const persisted = await (await page.request.get(`/api/v1/leads/preview-${index}`)).json();
+  expect(persisted.status_lead).toBe('contatado');
+  await page.screenshot({ path: `test-results/status-${info.project.name}.png`, fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('link', { name: 'Voltar à lista' }).click();
+  await expect(page).toHaveURL(listUrl);
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  await expect(page.locator('tbody')).toContainText('Contatado');
+  await page.getByRole('link', { name: 'Visão geral', exact: true }).click();
+  await expect(page.locator('.metric strong').nth(3)).toHaveText(String(refreshed.em_prospeccao));
+});
+
+test('lead sai do filtro novo apos mutacao sem destruir contexto', async ({ page }, info) => {
+  const index = info.project.name === 'desktop' ? 55 : 57;
+  const params = new URLSearchParams({ busca: `Empresa de teste ${index}`, cidade: 'Santos', status_lead: 'novo', min_score: '0', ordenacao: 'recentes', pagina: '1', limite: '1' });
+  await page.goto(`/app/leads?${params}`);
+  await page.getByLabel('Usuário').fill('preview');
+  await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(page.locator('tbody tr')).toHaveCount(1);
+  const listUrl = page.url();
+  await page.locator('tbody .company-link').click();
+  await page.getByLabel('Status desejado').selectOption('perdido');
+  await page.getByRole('button', { name: 'Salvar status' }).click();
+  await expect(page.getByText('Status atualizado.', { exact: true })).toBeVisible();
+  await expect(page.locator('.detail-summary .status')).toHaveText('Perdido');
+  await page.getByRole('link', { name: 'Voltar à lista' }).click();
+  await expect(page).toHaveURL(listUrl);
+  await expect(page.getByText('Nenhuma empresa encontrada')).toBeVisible();
+  await expect(page.locator('tbody tr')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Status', exact: true })).toHaveValue('novo');
+  const result = await (await page.request.get(`/api/v1/leads?${params}`)).json();
+  expect(result.items).toEqual([]);
+  const persisted = await (await page.request.get(`/api/v1/leads/preview-${index}`)).json();
+  expect(persisted.status_lead).toBe('perdido');
+});

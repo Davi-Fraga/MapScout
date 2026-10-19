@@ -6,10 +6,12 @@ import os
 from typing import Any
 
 from sqlalchemy.engine import Engine
+from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
 from mapscout.collect import jobs as _jobs
 from mapscout.db import models as _models
+from mapscout.db import opportunity_sql as _opportunity_sql
 from mapscout.db.migrations import garantir_colunas
 
 DATABASE_URL_PADRAO = "sqlite:///./mapscout.db"
@@ -24,7 +26,7 @@ __all__ = [
 ]
 
 # Importados só para registrar as tabelas em SQLModel.metadata.
-_ = (_models, _jobs)
+_ = (_models, _jobs, _opportunity_sql)
 
 
 def obter_database_url() -> str:
@@ -47,6 +49,8 @@ def criar_engine(url: str | None = None) -> Engine:
     db_url = normalizar_database_url(url or obter_database_url())
     is_sqlite = db_url.startswith("sqlite")
     kwargs: dict[str, Any] = {}
+    if db_url in {"sqlite://", "sqlite:///:memory:"}:
+        kwargs.update(poolclass=StaticPool, connect_args={"check_same_thread": False})
     if not is_sqlite:
         kwargs["pool_pre_ping"] = True
     return create_engine(db_url, **kwargs)

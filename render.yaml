@@ -2,10 +2,11 @@ services:
   - type: web
     name: mapscout
     env: docker
+    # O plano free nao garante persistencia do SQLite.
     plan: free
     region: oregon
     healthCheckPath: /login
-    autoDeploy: true
+    autoDeploy: false
     envVars:
       - key: MAPSCOUT_USERS
         sync: false

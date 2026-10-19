@@ -1,0 +1,19 @@
+# Only disposable validation: distinct names, loopback ports and project volumes.
+services:
+  backend:
+    container_name: mapscout-validation-backend
+    environment:
+      DATABASE_URL: sqlite:////data/validation-mapscout.db
+      MAPSCOUT_DEPLOYMENT_VALIDATION: "1"
+      MAPSCOUT_INTERFACE_PRINCIPAL: ${MAPSCOUT_INTERFACE_PRINCIPAL:-legado}
+  proxy:
+    container_name: mapscout-validation-proxy
+    ports: !override
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8443:443"
+    networks:
+      ingress: {}
+networks:
+  application:
+    internal: true
+  ingress: {}

@@ -93,6 +93,7 @@ def test_notas_lead_e_historico(sessao: Session) -> None:
     """Valida inserção e listagem cronológica de notas comerciais."""
     p = Place(place_id="lead_teste_1", display_name="Clínica Exemplo")
     upsert_place(sessao, p)
+    sessao.flush()
 
     nota1 = adicionar_nota_lead(
         sessao, place_id="lead_teste_1", texto="Falei com recepcionista", autor="davi"
@@ -140,14 +141,18 @@ def test_endpoints_kanban_e_notas(sessao: Session) -> None:
 
     # 2. Atualizar status via POST
     resp_status = client.post(
-        "/api/leads/place_web_1/status", data={"status": "em_conversa"}
+        "/api/leads/place_web_1/status",
+        data={"status": "em_conversa"},
+        headers={"Origin": "http://testserver"},
     )
     assert resp_status.status_code == 200
     assert "Escritório Alfa" in resp_status.text
 
     # 3. Adicionar nota
     resp_nota = client.post(
-        "/api/leads/place_web_1/notas", data={"texto": "Reunião agendada para sexta"}
+        "/api/leads/place_web_1/notas",
+        data={"texto": "Reunião agendada para sexta"},
+        headers={"Origin": "http://testserver"},
     )
     assert resp_nota.status_code == 200
     assert "Reunião agendada para sexta" in resp_nota.text

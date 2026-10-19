@@ -1,0 +1,55 @@
+import { test, expect } from './fixtures';
+
+test('quality-v1: filtro SQL, confirmação manual, evento, bloqueio e retorno contextual', async ({ page }, info) => {
+  const headers = { Origin: 'http://127.0.0.1:8765' };
+  await page.goto('/app/oportunidades?cidade=CatalogoTeste&ordenacao=nome_asc&pagina=2&proximo_passo=verificar');
+  await page.getByLabel('Usuário').fill('preview'); await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Oportunidades', exact: true })).toBeVisible();
+  expect((await page.request.post('/__preview__/catalogo/iniciar', { headers })).status()).toBe(204);
+  try {
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('31 oportunidades');
+    const url = page.url();
+    const catalog = await (await page.request.get(`/api/v1/oportunidades?${new URL(url).searchParams}`)).json();
+    const item = catalog.items[0]; const id = item.oportunidade.id;
+    await page.getByRole('link', { name: 'Examinar evidências' }).first().click();
+    await page.reload();
+    const section = page.locator(`#oportunidade-${id}`);
+    await expect(section.locator('.opportunity-quality')).toContainText('Verificar');
+    const detail = await (await page.request.get(`/api/v1/oportunidades/${id}/acompanhamento`)).json();
+    expect(detail.qualidade).toEqual(item.qualidade);
+    const form = section.getByRole('form', { name: 'Registrar decisão humana' });
+    await form.getByLabel('Decisão').selectOption('confirmada');
+    await form.getByLabel('Observação obrigatória').fill('Confirmação artificial, sem garantir interesse ou compra');
+    await form.getByLabel('Confirmo esta declaração manual').check();
+    await form.getByRole('button', { name: 'Registrar decisão humana' }).click();
+    await expect(section.locator('.opportunity-quality')).toContainText('Pronta para consideração de abordagem');
+    const eventForm = section.getByRole('form', { name: 'Registrar evento comercial' });
+    await eventForm.getByLabel('Evento').selectOption('negocio_fechado');
+    await eventForm.getByLabel('Observação obrigatória').fill('Aceite declarado em fixture, não pagamento');
+    await eventForm.getByLabel('Confirmo esta declaração manual').check();
+    await eventForm.getByRole('button', { name: 'Registrar evento comercial' }).click();
+    await expect(section.locator('.opportunity-quality')).toContainText('Qualificar');
+    await page.reload();
+    await expect(section.locator('.opportunity-quality')).toContainText('Qualificar');
+    await page.getByRole('link', { name: 'Voltar às oportunidades' }).click();
+    await expect(page).toHaveURL(url);
+    await expect(page.getByRole('status')).toContainText('30 oportunidades');
+    await page.getByRole('combobox', { name: 'Próximo passo', exact: true }).selectOption('qualificar');
+    await page.getByRole('combobox', { name: 'Evento declarado', exact: true }).selectOption('negocio_fechado');
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await expect(page.getByRole('status')).toContainText('1 oportunidades');
+    expect((await page.request.post(`/api/v1/leads/${item.place_id}/block`, { headers, data: { confirmar: true } })).status()).toBe(201);
+    await page.reload();
+    await expect(page.getByRole('status')).toContainText('0 oportunidades');
+    await page.getByRole('combobox', { name: 'Próximo passo', exact: true }).selectOption('nao_abordar');
+    await page.getByRole('button', { name: 'Aplicar', exact: true }).click();
+    await expect(page.locator('.discovery-row')).toContainText('Bloqueada pela blocklist');
+    await page.screenshot({ path: `test-results/quality-${info.project.name}.png`, fullPage: true });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const tracking = await (await page.request.get(`/api/v1/oportunidades/${id}/acompanhamento`)).json();
+    expect(tracking.eventos.total).toBe(1);
+    expect((await (await page.request.get(`/api/v1/leads/${item.place_id}`)).json()).status_lead).toBe('novo');
+  } finally { expect((await page.request.post('/__preview__/catalogo/limpar', { headers })).status()).toBe(204); }
+});

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.engine import Engine
 
 from mapscout.collect.grid import gerar_grid
 from mapscout.collect.jobs import EstadoJob
 from mapscout.collect.runner import ResultadoVarredura, varrer
+from mapscout.db.models import Place, agora_utc
 from mapscout.db.repo import (
     criar_job,
     listar_places_para_enriquecer,
@@ -19,6 +23,8 @@ from mapscout.db.repo import (
 )
 from mapscout.db.session import abrir_sessao
 from mapscout.enrichment.service import enriquecer_lote
+
+logger = logging.getLogger(__name__)
 
 
 class TaskManager:
@@ -36,6 +42,94 @@ class TaskManager:
         self.job_id: int | None = None
         self._tarefa_async: asyncio.Task[Any] | None = None
         self._cancelamento_solicitado: bool = False
+        self.execucao_id: str | None = None
+        self.processo_id = str(uuid4())
+        self.iniciado_em: datetime | None = None
+        self.encerrado_em: datetime | None = None
+        self.monitor_ativo = False
+        self.revisao_dados = 0
+        self.leads_alterados: set[str] = set()
+        self.contatos_alterados: set[str] = set()
+        self._revisoes_leads: dict[str, int] = {}
+        self._revisoes_contatos: dict[str, int] = {}
+        self.reserva_admissao = False
+        self.assessments_alterados: set[str] = set()
+        self.revisao_assessments = 0
+        self.oportunidades_assessments: set[int] = set()
+        self._revisoes_assessments: dict[str, int] = {}
+        self._revisoes_oportunidades: dict[int, int] = {}
+
+    def registrar_assessments(self, lead: str, oportunidades: set[int]) -> None:
+        """Publica apenas referencias afetadas pela nova avaliacao confirmada."""
+        self.revisao_assessments += 1
+        self.assessments_alterados.add(lead)
+        self.oportunidades_assessments.update(oportunidades)
+        self._revisoes_assessments[lead] = self.revisao_assessments
+        for id in oportunidades:
+            self._revisoes_oportunidades[id] = self.revisao_assessments
+
+    def ocupado(self) -> bool:
+        """Indica exclusao manual/monitor no processo, sem coordenar outros workers."""
+        return self.esta_ativa() or self.monitor_ativo or self.reserva_admissao
+
+    def iniciar_avaliacao_local(
+        self, batch_id: int, autor: str, engine: Engine
+    ) -> None:
+        """Executa lote admitido usando a mesma exclusao operacional."""
+        from mapscout.tasks.opportunity_batch import executar_lote
+
+        self._reiniciar("avaliacao_local")
+        self.mensagem = "Avaliacao local; acompanhe o recibo persistido."
+        self._tarefa_async = asyncio.create_task(
+            executar_lote(self, engine, batch_id, autor)
+        )
+
+    def reservar_monitor(self) -> bool:
+        """Admite o monitor apenas se nao houver operacao incompatível ativa."""
+        if self.ocupado():
+            return False
+        self.monitor_ativo = True
+        return True
+
+    def liberar_monitor(self, afetados: set[str]) -> None:
+        """Libera o monitor e informa as mudancas realmente persistidas."""
+        self.monitor_ativo = False
+        self.registrar_alteracoes(afetados)
+
+    def registrar_alteracoes(
+        self, afetados: set[str], *, contatos: bool = False
+    ) -> None:
+        """Publica revisao de dados em memoria, sem criar historico persistente."""
+        if afetados:
+            self.revisao_dados += 1
+            self.leads_alterados.update(afetados)
+            for identificador in afetados:
+                self._revisoes_leads[identificador] = self.revisao_dados
+            if contatos:
+                self.contatos_alterados.update(afetados)
+                for identificador in afetados:
+                    self._revisoes_contatos[identificador] = self.revisao_dados
+
+    def _reiniciar(self, tipo: str) -> None:
+        self.execucao_id = str(uuid4())
+        self.tipo = tipo
+        self.status = "running"
+        self.iniciado_em = agora_utc()
+        self.encerrado_em = None
+        self.job_id = None
+        self._tarefa_async = None
+        self._cancelamento_solicitado = False
+        self.progresso_atual = 0
+        self.total = 0
+        self.porcentagem = 0
+        self.detalhes = {}
+
+    def falhar_inicio(self) -> None:
+        """Encerra estado parcial quando a operacao falha antes de agendar execucao."""
+        if not self.esta_ativa() and self.status == "running":
+            self.status = "failed"
+            self.mensagem = "Nao foi possivel iniciar a operacao."
+            self.encerrado_em = agora_utc()
 
     def esta_ativa(self) -> bool:
         """Indica se há uma tarefa sendo executada no momento."""
@@ -45,7 +139,9 @@ class TaskManager:
             and not self._tarefa_async.done()
         )
 
-    def obter_status(self) -> dict[str, Any]:
+    def obter_status(
+        self, desde_revisao: int = 0, desde_assessments: int = 0
+    ) -> dict[str, Any]:
         """Devolve um resumo estruturado do progresso da tarefa para a UI."""
         return {
             "ativa": self.esta_ativa(),
@@ -57,11 +153,46 @@ class TaskManager:
             "porcentagem": self.porcentagem,
             "detalhes": self.detalhes,
             "job_id": self.job_id,
+            "execucao_id": self.execucao_id,
+            "processo_id": self.processo_id,
+            "iniciado_em": self.iniciado_em,
+            "encerrado_em": self.encerrado_em,
+            "cancelamento_solicitado": self._cancelamento_solicitado,
+            "pode_cancelar": self.esta_ativa()
+            and self.tipo == "varredura"
+            and not self._cancelamento_solicitado,
+            "monitor_ativo": self.monitor_ativo,
+            "revisao_dados": self.revisao_dados,
+            "leads_alterados": sorted(
+                identificador
+                for identificador, revisao in self._revisoes_leads.items()
+                if revisao > desde_revisao
+            ),
+            "contatos_alterados": sorted(
+                identificador
+                for identificador, revisao in self._revisoes_contatos.items()
+                if revisao > desde_revisao
+            ),
+            "revisao_assessments": self.revisao_assessments,
+            "assessments_alterados": sorted(
+                id
+                for id, rev in self._revisoes_assessments.items()
+                if rev > desde_assessments
+            ),
+            "oportunidades_assessments": sorted(
+                id
+                for id, rev in self._revisoes_oportunidades.items()
+                if rev > desde_assessments
+            ),
         }
 
-    def cancelar(self) -> bool:
+    def cancelar(self, execucao_id: str | None = None) -> bool:
         """Solicita o cancelamento cooperativo da tarefa em execução."""
-        if not self.esta_ativa():
+        if (
+            not self.esta_ativa()
+            or self.tipo != "varredura"
+            or (execucao_id is not None and execucao_id != self.execucao_id)
+        ):
             return False
         self._cancelamento_solicitado = True
         self.mensagem = "Cancelamento solicitado..."
@@ -79,12 +210,10 @@ class TaskManager:
         engine: Engine,
     ) -> bool:
         """Inicia varredura geográfica em background se não houver outra ativa."""
-        if self.esta_ativa():
+        if self.ocupado():
             return False
 
-        self.tipo = "varredura"
-        self.status = "running"
-        self._cancelamento_solicitado = False
+        self._reiniciar("varredura")
         self.mensagem = f"Iniciando varredura para '{categoria}' em {cidade}..."
         self.progresso_atual = 0
         self.total = 0
@@ -127,6 +256,7 @@ class TaskManager:
         job_id: int | None,
     ) -> None:
         """Rotina interna que executa a varredura com acompanhamento de progresso."""
+        afetados: set[str] = set()
         try:
             celulas = gerar_grid(lat, lng, raio_km, passo_m)
             self.total = len(celulas)
@@ -145,6 +275,8 @@ class TaskManager:
                 )
                 self.detalhes["novos"] = res.novos
                 self.detalhes["total_bruto"] = res.total_bruto
+                self.detalhes["chamadas"] = res.chamadas
+                afetados.update(res.leads_afetados)
 
             resultado = await varrer(
                 categoria=categoria,
@@ -155,6 +287,8 @@ class TaskManager:
                 deve_parar=lambda: self._cancelamento_solicitado,
                 ao_progredir=ao_progredir,
             )
+            afetados.update(resultado.leads_afetados)
+            self.detalhes["chamadas"] = resultado.chamadas
 
             if resultado.estado is EstadoJob.CANCELLED:
                 self.status = "cancelled"
@@ -186,14 +320,20 @@ class TaskManager:
                             total_encontrados=resultado.novos,
                         )
                 except Exception:
-                    pass
+                    logger.exception("Falha ao registrar zona da varredura")
         except Exception as erro:
             self.status = "failed"
-            self.mensagem = f"Erro na varredura: {erro}"
+            self.mensagem = (
+                "Falha na varredura. Os resultados ja salvos foram preservados."
+            )
+            logger.exception("Falha na varredura %s", self.execucao_id)
             if job_id is not None:
                 with abrir_sessao(engine) as sessao:
                     marcar_job(sessao, job_id, EstadoJob.FAILED, erro=str(erro))
                     sessao.commit()
+        finally:
+            self.encerrado_em = agora_utc()
+            self.registrar_alteracoes(afetados, contatos=True)
 
     def iniciar_enriquecimento(
         self,
@@ -204,24 +344,22 @@ class TaskManager:
         forcar: bool = False,
     ) -> bool:
         """Inicia o diagnóstico de presença digital em segundo plano."""
-        if self.esta_ativa():
+        if self.ocupado():
             return False
 
         with abrir_sessao(engine) as sessao:
             places = listar_places_para_enriquecer(sessao, forcar=forcar, limite=limite)
 
+        self._reiniciar("enriquecimento")
         if not places:
-            self.tipo = "enriquecimento"
             self.status = "completed"
             self.mensagem = "Nenhum lead pendente de enriquecimento."
             self.progresso_atual = 0
             self.total = 0
             self.porcentagem = 100
+            self.encerrado_em = agora_utc()
             return True
 
-        self.tipo = "enriquecimento"
-        self.status = "running"
-        self._cancelamento_solicitado = False
         self.total = len(places)
         self.progresso_atual = 0
         self.porcentagem = 0
@@ -241,10 +379,11 @@ class TaskManager:
         self,
         *,
         engine: Engine,
-        places: list[Any],
+        places: list[Place],
         concorrencia: int,
     ) -> None:
         """Rotina interna que diagnostica os sites com semáforo assíncrono."""
+        afetados: set[str] = set()
         try:
             total = len(places)
 
@@ -263,15 +402,22 @@ class TaskManager:
             with abrir_sessao(engine) as sessao:
                 for p in processados:
                     salvar_place_enriquecido(sessao, p)
+                    afetados.add(p.place_id)
 
             self.status = "completed"
             self.porcentagem = 100
             self.mensagem = (
                 f"Diagnóstico concluído com sucesso para {len(processados)} empresas!"
             )
-        except Exception as erro:
+        except Exception:
             self.status = "failed"
-            self.mensagem = f"Erro no enriquecimento: {erro}"
+            self.mensagem = (
+                "Falha no enriquecimento. Consulte o estado antes de repetir."
+            )
+            logger.exception("Falha no enriquecimento %s", self.execucao_id)
+        finally:
+            self.encerrado_em = agora_utc()
+            self.registrar_alteracoes(afetados)
 
 
 gerenciador_tarefas = TaskManager()

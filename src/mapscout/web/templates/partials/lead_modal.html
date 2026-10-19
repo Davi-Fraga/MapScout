@@ -28,7 +28,7 @@
                 <div><strong>Site Atual:</strong> {{ place.website_uri or "Nenhum" }}</div>
                 <div><strong>Segurança SSL:</strong> {% if place.has_ssl %}✅ Sim{% elif place.has_ssl is false %}❌ HTTP Inseguro{% else %}—{% endif %}</div>
                 <div><strong>Mobile:</strong> {% if place.has_mobile_viewport %}✅ Otimizado{% elif place.has_mobile_viewport is false %}❌ Não{% else %}—{% endif %}</div>
-                <div><strong>Instagram:</strong> {% if place.instagram_url %}<a href="{{ place.instagram_url }}" target="_blank" style="color: var(--accent-blue);">Abrir</a>{% else %}—{% endif %}</div>
+                <div><strong>Instagram:</strong> {% if place.instagram_url | safe_external_url %}<a href="{{ place.instagram_url | safe_external_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--accent-blue);">Abrir</a>{% else %}{{ place.instagram_url or '—' }}{% endif %}</div>
             </div>
         </div>
 
@@ -38,12 +38,13 @@
                 <label style="font-size: 12px; font-weight: 700; color: var(--accent-green); text-transform: uppercase; display: inline-flex; align-items: center; gap: 4px;">
                     <i data-lucide="message-square-code" class="lucide-icon-xs"></i> Rascunho de Abordagem e Modelos Rápidos (WhatsApp)
                 </label>
-                <button class="btn btn-secondary btn-sm" onclick="copiarTexto('pitch-whatsapp-text', this)">
+                {% if abordagem %}<button class="btn btn-secondary btn-sm" onclick="copiarTexto('pitch-whatsapp-text', this)">
                     <i data-lucide="copy" class="lucide-icon-xs"></i>
                     Copiar Texto
-                </button>
+                </button>{% endif %}
             </div>
 
+            {% if abordagem %}
             <!-- Botões de templates rápidos -->
             <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
                 <button type="button" class="btn-preset" onclick="definirPitch('ia')">🤖 Pitch IA</button>
@@ -53,6 +54,9 @@
             </div>
 
             <textarea id="pitch-whatsapp-text" class="pitch-textarea" style="min-height: 90px;">{{ abordagem.mensagem_whatsapp }}</textarea>
+            {% else %}
+            <p>Nenhuma abordagem válida disponível. <a href="/app/leads/{{ place.place_id | urlencode }}">Abrir no painel React para gerar explicitamente.</a></p>
+            {% endif %}
         </div>
 
         <!-- Histórico Comercial & Anotações da Equipe -->
@@ -116,15 +120,16 @@
                 <i data-lucide="ban" class="lucide-icon-xs"></i> Bloquear Lead
             </button>
             <button class="btn btn-secondary" onclick="fecharModal()">Fechar</button>
-            {% if link_whatsapp %}
+            {% if link_whatsapp | safe_external_url %}
             <a 
                 id="btn-link-whats-modal"
-                href="{{ link_whatsapp }}" 
+                href="{{ link_whatsapp | safe_external_url }}"
                 target="_blank" 
                 rel="noopener"
                 class="btn btn-whatsapp"
                 hx-post="/api/leads/{{ place.place_id }}/status"
-                hx-vals='{"status": "contatado"}'
+                hx-vals='js:{"status": "contatado", "modo": modoAtual}'
+                hx-include=".filter-grid"
                 hx-target="#view-container"
             >
                 <i data-lucide="message-circle" class="lucide-icon-xs"></i>
@@ -135,18 +140,19 @@
     </div>
 </div>
 <script>
-    const PITCH_IA = {{ abordagem.mensagem_whatsapp | tojson }};
-    const PITCH_SEM_SITE = "Olá, tudo bem? Notei que o perfil de {{ place.display_name }} tem excelentes avaliações no Google{% if place.rating %} (nota {{ place.rating }}){% endif %}, mas vocês ainda não têm um site próprio oficial. Vocês atendem novos clientes por indicação ou gostariam de receber contatos diretos do Google?";
-    const PITCH_FORA_DO_AR = "Olá! Estava navegando no Google e tentei acessar o site da {{ place.display_name }} ({{ place.website_uri }}), mas notei que a página está fora do ar. Vocês já estão cientes dessa instabilidade? Se precisarem de suporte para restabelecer, fico à disposição!";
-    const PITCH_GOOGLE_SITE = "Olá! Vi que o site da {{ place.display_name }} utilizava a ferramenta gratuita do Google que foi descontinuada recentemente. Vocês já conseguiram migrar para um domínio próprio oficial?";
-
-    function definirPitch(tipo) {
-        const txt = document.getElementById('pitch-whatsapp-text');
-        if (tipo === 'ia') txt.value = PITCH_IA;
-        else if (tipo === 'sem_site') txt.value = PITCH_SEM_SITE;
-        else if (tipo === 'fora_do_ar') txt.value = PITCH_FORA_DO_AR;
-        else if (tipo === 'google_site') txt.value = PITCH_GOOGLE_SITE;
-    }
-</script>xt.value = PITCH_FORA_DO_AR;
-        else if (tipo === 'google_site') txt.value = PITCH_GOOGLE_SITE;
-    }
+    (() => {
+        const nome = {{ place.display_name | tojson }};
+        const site = {{ place.website_uri | tojson }};
+        const nota = {{ place.rating | tojson }};
+        const pitches = {
+            ia: {{ (abordagem.mensagem_whatsapp if abordagem else '') | tojson }},
+            sem_site: "Olá, tudo bem? Notei que o perfil de " + nome + " tem excelentes avaliações no Google" + (nota ? " (nota " + nota + ")" : "") + ", mas vocês ainda não têm um site próprio oficial. Vocês atendem novos clientes por indicação ou gostariam de receber contatos diretos do Google?",
+            fora_do_ar: "Olá! Estava navegando no Google e tentei acessar o site da " + nome + " (" + site + "), mas notei que a página está fora do ar. Vocês já estão cientes dessa instabilidade? Se precisarem de suporte para restabelecer, fico à disposição!",
+            google_site: "Olá! Vi que o site da " + nome + " utilizava a ferramenta gratuita do Google que foi descontinuada recentemente. Vocês já conseguiram migrar para um domínio próprio oficial?"
+        };
+        window.definirPitch = function(tipo) {
+            const txt = document.getElementById('pitch-whatsapp-text');
+            if (txt && Object.hasOwn(pitches, tipo)) txt.value = pitches[tipo];
+        };
+    })();
+</script>

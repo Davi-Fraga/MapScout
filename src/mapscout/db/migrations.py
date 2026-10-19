@@ -21,8 +21,24 @@ def garantir_colunas(engine: Engine) -> list[str]:
                 continue
             tipo = coluna.type.compile(engine.dialect)
             comando = f"ALTER TABLE {nome_tabela} ADD COLUMN {coluna.name} {tipo}"
+            if (
+                nome_tabela == "opportunity_assessments"
+                and coluna.name == "evidence_revision_id"
+            ):
+                comando += " REFERENCES process_evidence_revisions(id)"
             with engine.begin() as conexao:
                 conexao.execute(text(comando))
+                if (
+                    nome_tabela == "opportunity_assessments"
+                    and coluna.name == "evidence_revision_id"
+                ):
+                    conexao.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS "
+                            "ix_opportunity_assessments_evidence_revision_id "
+                            "ON opportunity_assessments(evidence_revision_id)"
+                        )
+                    )
             adicionadas.append(f"{nome_tabela}.{coluna.name}")
 
     if inspetor.has_table("places"):

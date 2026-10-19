@@ -58,7 +58,7 @@ def test_task_manager_cancelamento() -> None:
 
 @pytest.mark.asyncio
 async def test_rotina_conformidade_google(engine_teste: Engine) -> None:
-    """Testa a renovação da data de checagem para lugares com mais de 60 dias."""
+    """Uma rotina sem consulta externa não pode renovar a data de checagem."""
     sessao = Session(engine_teste)
     place_antigo = Place(
         place_id="place_velho",
@@ -67,14 +67,18 @@ async def test_rotina_conformidade_google(engine_teste: Engine) -> None:
     )
     sessao.add(place_antigo)
     sessao.commit()
+    checado_antes = place_antigo.checado_em
 
     rechecados = await rotina_conformidade_google(engine_teste)
-    assert rechecados == 1
+    assert rechecados == 0
 
     sessao.refresh(place_antigo)
-    # Deve ter checado_em atualizado recentemente
-    diferenca = agora_utc() - place_antigo.checado_em
-    assert diferenca.total_seconds() < 10
+    assert place_antigo.checado_em == checado_antes
+    configurar_tarefas_padrao(obter_agendador(), engine_teste)
+    tarefa = next(
+        t for t in listar_tarefas_agendadas() if t["id"] == "conformidade_google"
+    )
+    assert tarefa["status"] == "refresh_pendente"
     sessao.close()
 
 

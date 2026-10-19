@@ -1,0 +1,9 @@
+# Nonsecret parameters. Supply secrets separately through the environment.
+MAPSCOUT_HOST=mapscout.example.com
+MAPSCOUT_TLS_DIR=/absolute/path/to/certificates
+MAPSCOUT_IMAGE_TAG=hardening
+MAPSCOUT_INTERFACE_PRINCIPAL=legado
+# Quota=500/day and rate=2/s are explicit in compose.yaml.
+# Trust only proxy 172.30.71.2; change network and trust together if needed.
+# Local artificial validation uses compose.local-validation.yaml instead.
+# Never place passwords, session keys or private TLS keys in this template.

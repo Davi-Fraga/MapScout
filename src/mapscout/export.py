@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import csv
 import json
+from collections.abc import Sequence
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from sqlmodel import Session, col, select
 
+from mapscout.ai.cache import obter_abordagem_cache
 from mapscout.ai.client import gerar_rascunho_abordagem
 from mapscout.db.models import Place
 from mapscout.db.repo import esta_bloqueado
@@ -39,25 +42,83 @@ def exportar_leads_qualificados(
     formato: str = "csv",
 ) -> int:
     """Exporta leads qualificados respeitando estritamente a blocklist de opt-out."""
+    conteudo, total = gerar_conteudo_qualificado(
+        sessao,
+        min_score=min_score,
+        categoria=categoria,
+        cidade=cidade,
+        formato=formato,
+    )
+    destino = Path(caminho_saida)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_bytes(conteudo)
+    return total
+
+
+def gerar_conteudo_qualificado(
+    sessao: Session,
+    *,
+    min_score: float = 0.0,
+    categoria: str | None = None,
+    cidade: str | None = None,
+    formato: str = "csv",
+    gerar_abordagens: bool = True,
+) -> tuple[bytes, int]:
+    """Gera o arquivo legado diretamente, sem compartilhar caminhos no servidor."""
     consulta = select(Place).order_by(col(Place.coletado_em).desc())
     if cidade:
         consulta = consulta.where(col(Place.cidade) == cidade)
-
     todos = list(sessao.exec(consulta).all())
-    exportaveis: list[dict[str, Any]] = []
+    registros = construir_registros_exportacao(
+        sessao,
+        todos,
+        min_score=min_score,
+        categoria=categoria,
+        gerar_abordagens=gerar_abordagens,
+    )
+    return serializar_exportacao(registros, formato=formato), len(registros)
 
-    for place in todos:
+
+class ConsentimentoError(ValueError):
+    """Arquivo completo exige geracao faltante ainda nao autorizada."""
+
+
+def construir_registros_exportacao(
+    sessao: Session,
+    places: Sequence[Place],
+    *,
+    min_score: float = 0.0,
+    categoria: str | None = None,
+    gerar_abordagens: bool = True,
+    max_geracoes: int | None = None,
+) -> list[dict[str, Any]]:
+    """Monta as colunas atuais com bloqueio antes de qualquer abordagem/cache."""
+    exportaveis: list[dict[str, Any]] = []
+    geracoes = 0
+
+    for place in places:
         # 1. Conformidade LGPD: checa a blocklist
         if esta_bloqueado(sessao, place) is not None:
             continue
 
         # 2. Score de oportunidade
-        score = place.score or calcular_score_lead(place, categoria=categoria)
+        score = (
+            place.score
+            if place.score is not None
+            else calcular_score_lead(place, categoria=categoria)
+        )
         if score < min_score:
             continue
 
         # 3. Rascunho da abordagem
-        abordagem = gerar_rascunho_abordagem(place, sessao=sessao)
+        abordagem = obter_abordagem_cache(sessao, place)
+        if abordagem is None:
+            if not gerar_abordagens or (
+                max_geracoes is not None and geracoes >= max_geracoes
+            ):
+                raise ConsentimentoError("Existem abordagens sem cache valido.")
+            abordagem = gerar_rascunho_abordagem(place, sessao=sessao)
+            geracoes += 1
         link_whats = formatar_link_whatsapp(
             place.national_phone_number, abordagem.mensagem_whatsapp
         )
@@ -85,14 +146,17 @@ def exportar_leads_qualificados(
     # Ordena pelo maior score (maior oportunidade primeiro)
     exportaveis.sort(key=lambda r: float(r["Score"]), reverse=True)
 
-    destino = Path(caminho_saida)
-    destino.parent.mkdir(parents=True, exist_ok=True)
+    return exportaveis
 
+
+def serializar_exportacao(
+    registros: list[dict[str, Any]], *, formato: str = "csv"
+) -> bytes:
+    """Serializa CSV/JSON com as colunas atuais, sem caminho ou arquivo global."""
     if formato.lower() == "json":
-        with open(destino, "w", encoding="utf-8") as f:
-            json.dump(exportaveis, f, ensure_ascii=False, indent=2)
+        return json.dumps(registros, ensure_ascii=False, indent=2).encode("utf-8")
     else:
-        if not exportaveis:
+        if not registros:
             campos = [
                 "Nome",
                 "Cidade",
@@ -110,12 +174,20 @@ def exportar_leads_qualificados(
                 "Link_WhatsApp_Direto",
             ]
         else:
-            campos = list(exportaveis[0].keys())
+            campos = list(registros[0].keys())
 
-        with open(destino, "w", encoding="utf-8-sig", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=campos, delimiter=";")
-            writer.writeheader()
-            for linha in exportaveis:
-                writer.writerow(linha)
-
-    return len(exportaveis)
+        buffer = StringIO(newline="")
+        writer = csv.DictWriter(buffer, fieldnames=campos, delimiter=";")
+        writer.writeheader()
+        for linha in registros:
+            # Spreadsheet programs interpret formula prefixes even in quoted CSV.
+            writer.writerow(
+                {
+                    key: "'" + value
+                    if isinstance(value, str)
+                    and value.lstrip().startswith(("=", "+", "-", "@"))
+                    else value
+                    for key, value in linha.items()
+                }
+            )
+        return buffer.getvalue().encode("utf-8-sig")

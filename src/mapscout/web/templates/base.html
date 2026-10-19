@@ -7,7 +7,7 @@
     <!-- HTMX para interatividade sem JavaScript complexo -->
     <script src="https://unpkg.com/htmx.org@1.9.12"></script>
     <!-- Lucide Icons para UI/UX profissional -->
-    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/lucide@0.468.0"></script>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -24,7 +24,7 @@
                 </div>
             </div>
             <nav class="nav-links">
-                <a href="/" class="nav-item active">Leads & Oportunidades</a>
+                <a href="/legado" class="nav-item active">Leads & Oportunidades</a>
                 <button 
                     class="btn btn-primary btn-sm"
                     hx-get="/partials/modal/varrer"
@@ -60,10 +60,12 @@
                     <span style="font-size: 13px; color: var(--text-muted); font-weight: 500; display: inline-flex; align-items: center; gap: 4px;">
                         <i data-lucide="user" class="lucide-icon-sm"></i> {{ request.state.usuario if request.state and request.state.usuario else "Conectado" }}
                     </span>
-                    <a href="/logout" class="btn btn-secondary btn-sm" style="color: var(--accent-red); border-color: rgba(239, 68, 68, 0.3);" title="Encerrar sessão">
+                    <form action="/logout" method="post">
+                    <button type="submit" class="btn btn-secondary btn-sm" style="color: var(--accent-red); border-color: rgba(239, 68, 68, 0.3);" title="Encerrar sessão">
                         <i data-lucide="log-out" class="lucide-icon-sm"></i>
                         Sair
-                    </a>
+                    </button>
+                    </form>
                 </div>
             </nav>
         </div>
@@ -106,7 +108,14 @@
         document.body.addEventListener('htmx:afterSettle', () => {
             if (window.lucide) lucide.createIcons();
         });
+        document.body.addEventListener('htmx:responseError', (event) => {
+            let mensagem = 'Operacao recusada. Consulte o estado antes de repetir.';
+            try {
+                const resposta = JSON.parse(event.detail.xhr.responseText);
+                if (typeof resposta.detail === 'string') mensagem = resposta.detail;
+            } catch { /* HTML failures use the generic message, never injected markup. */ }
+            window.alert(mensagem);
+        });
     </script>
 </body>
-</html>>
 </html>

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from html import escape
 from pathlib import Path
-from typing import Annotated, Any
-from urllib.parse import parse_qs
+from typing import Annotated, Any, Literal
 
 import dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -15,17 +15,19 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlmodel import Session, col, func, select
+from pydantic import BeforeValidator, Field
+from sqlmodel import Session
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
-from mapscout.ai.client import gerar_rascunho_abordagem
+from mapscout.ai.cache import consultar_abordagem_cache
 from mapscout.auth import (
     COOKIE_NAME,
     gerar_token_sessao,
     validar_token_sessao,
     verificar_credenciais,
 )
-from mapscout.db.models import Place
+from mapscout.config import interface_principal, modo_revisao
+from mapscout.db.models import Place, StatusLead
 from mapscout.db.repo import (
     adicionar_blocklist,
     adicionar_nota_lead,
@@ -34,27 +36,77 @@ from mapscout.db.repo import (
     listar_zonas_varridas,
 )
 from mapscout.db.session import abrir_sessao, criar_engine, preparar_banco
-from mapscout.export import exportar_leads_qualificados, formatar_link_whatsapp
+from mapscout.export import (
+    ConsentimentoError,
+    formatar_link_whatsapp,
+    gerar_conteudo_qualificado,
+)
 from mapscout.geo.cidades import (
     CIDADES_BRASIL,
     buscar_cidades,
     calcular_deslocamento_coordenadas,
-    obter_coordenadas_cidade,
 )
-from mapscout.scoring import calcular_score_lead
 from mapscout.tasks.manager import gerenciador_tarefas
 from mapscout.tasks.scheduler import (
-    executar_tarefa_agora,
+    consultar_automacoes,
+    executar_rotina_manual,
     iniciar_agendador,
     listar_tarefas_agendadas,
     parar_agendador,
 )
+from mapscout.web.api import criar_router
+from mapscout.web.automacoes import (
+    ExecutarRotinaRequest,
+    criar_router_automacoes,
+    validar_execucao_rotina,
+)
+from mapscout.web.cookies import definir_cookie_sessao
+from mapscout.web.entrada import destino_react, filtros_entrada
+from mapscout.web.operacoes import (
+    EnriquecimentoRequest,
+    VarreduraRequest,
+    criar_router_operacoes,
+)
+from mapscout.web.oportunidades import criar_router_oportunidades
+from mapscout.web.pilot_policy import ReviewPolicyMiddleware, validar_banco_revisao
+from mapscout.web.queries import (
+    consultar_dashboard,
+    listar_cidades,
+    score_efetivo,
+)
+from mapscout.web.queries import filtrar_leads as _filtrar_leads
+from mapscout.web.queries import preparar_item_lead as _preparar_item_lead
+from mapscout.web.schemas import (
+    ExportacaoFiltros,
+    LoginRequest,
+    NotaRequest,
+    StatusLeadRequest,
+)
+from mapscout.web.security import (
+    ler_formulario,
+    origem_valida,
+    parametros_legados_validos,
+    url_externa_segura,
+    validar_formulario,
+)
+from mapscout.web.security import (
+    login_limiter as login_limiter,
+)
 
+MODO_REVISAO = modo_revisao()
+validar_banco_revisao(MODO_REVISAO)
 dotenv.load_dotenv()
+# A dotenv file cannot enable a restricted instance after its preflight was skipped.
+if modo_revisao() != MODO_REVISAO:
+    raise RuntimeError(
+        "Modo de revisao deve ser definido no ambiente antes da importacao."
+    )
+INTERFACE_PRINCIPAL = interface_principal()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+FRONTEND_DIR = BASE_DIR.parents[2] / "frontend" / "dist"
 
 _engine = criar_engine()
 preparar_banco(_engine)
@@ -63,9 +115,26 @@ preparar_banco(_engine)
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Gerencia ciclo de vida do servidor e do agendador APScheduler."""
+    if MODO_REVISAO != "desativado":
+        raise RuntimeError("Modo de revisao exige lifespan=off.")
+    from mapscout.db.opportunity_batches import reconciliar_restart
+
+    with abrir_sessao(_engine) as sessao:
+        reconciliar_restart(sessao, gerenciador_tarefas.processo_id)
     iniciar_agendador(_engine)
     yield
     parar_agendador()
+    if (
+        gerenciador_tarefas.tipo == "avaliacao_local"
+        and gerenciador_tarefas.esta_ativa()
+    ):
+        import asyncio
+
+        tarefa = gerenciador_tarefas._tarefa_async
+        assert tarefa is not None
+        tarefa.cancel()
+        with suppress(asyncio.CancelledError):
+            await tarefa
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -76,19 +145,60 @@ class AuthMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         """Verifica se a requisição possui sessão válida ou redireciona para login."""
         caminho = request.url.path
+        api_json = caminho.startswith("/api/v1/")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and not origem_valida(
+            request
+        ):
+            return Response(
+                content='{"detail":"Origem nao autorizada."}',
+                status_code=403,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
+        if request.method == "POST" and caminho in {"/login", "/api/v1/login"}:
+            ip = request.client.host if request.client else "desconhecido"
+            espera = login_limiter.tentar(ip)
+            if espera:
+                return Response(
+                    content='{"detail":"Muitas tentativas. Aguarde um minuto."}',
+                    status_code=429,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store", "Retry-After": str(espera)},
+                )
+        if not parametros_legados_validos(request):
+            return Response(
+                content='{"detail":"Parametros extras ou duplicados."}',
+                status_code=422,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
         if (
             caminho == "/login"
             or caminho == "/ping"
             or caminho == "/health"
             or caminho.startswith("/static")
             or caminho == "/favicon.ico"
+            or caminho == "/api/v1/login"
+            or caminho == "/app"
+            or caminho.startswith("/app/")
+            or (caminho == "/" and INTERFACE_PRINCIPAL == "react")
         ):
-            return await call_next(request)
+            response = await call_next(request)
+            if api_json or caminho == "/login":
+                response.headers["Cache-Control"] = "no-store"
+            return response
 
         token = request.cookies.get(COOKIE_NAME)
         usuario = validar_token_sessao(token) if token else None
 
         if usuario is None:
+            if api_json:
+                return Response(
+                    content='{"detail":"Sessao ausente ou expirada."}',
+                    status_code=401,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store"},
+                )
             if request.headers.get("HX-Request") == "true":
                 return Response(
                     content="",
@@ -98,7 +208,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return RedirectResponse(url="/login", status_code=303)
 
         request.state.usuario = usuario
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
 
 app = FastAPI(title="MapScout — Radar de Prospecção", lifespan=lifespan)
@@ -107,6 +219,7 @@ app.add_middleware(AuthMiddleware)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
+templates.env.filters["safe_external_url"] = url_externa_segura
 
 
 def obter_sessao() -> Iterator[Session]:
@@ -116,142 +229,74 @@ def obter_sessao() -> Iterator[Session]:
 
 
 SessaoDep = Annotated[Session, Depends(obter_sessao)]
+app.include_router(criar_router(obter_sessao))
+app.include_router(criar_router_oportunidades(obter_sessao))
+app.include_router(criar_router_operacoes(obter_sessao, lambda: _engine))
+app.include_router(criar_router_automacoes(lambda: _engine))
+app.add_middleware(
+    ReviewPolicyMiddleware,
+    modo=MODO_REVISAO,
+    routes=app.routes,
+    frontend=FRONTEND_DIR,
+)
 
 
-def _preparar_item_lead(sessao: Session, place: Place) -> dict[str, Any]:
-    """Calcula score e gera link de contato direto para a listagem."""
-    score = place.score or calcular_score_lead(place)
-    link_whats = ""
-    if place.national_phone_number:
-        msg = (
-            f"Olá! Vi a ficha de {place.display_name} no Google "
-            "e gostaria de falar com o responsável."
-        )
-        link_whats = formatar_link_whatsapp(place.national_phone_number, msg)
-
-    return {
-        "place": place,
-        "score": score,
-        "link_whatsapp": link_whats,
-    }
-
-
-def resolver_nivel_presenca(place: Place) -> int | None:
-    """Resolve o nível de presença considerando ausência de site cadastrado."""
-    if place.presence_level is not None:
-        return place.presence_level
-    if not place.website_uri or not place.website_uri.strip():
-        return 0
-    return None
-
-
-def _filtrar_leads(
-    sessao: Session,
-    *,
-    busca: str | None = None,
-    cidade: str | None = None,
-    nivel: int | None = None,
-    status_lead: str | None = None,
-    min_score: float = 0.0,
-    pagina: int = 1,
-    limite: int = 50,
-) -> tuple[list[dict[str, Any]], int]:
-    """Consulta e filtra leads com queries SQL otimizadas e paginação."""
-    consulta = select(Place)
-    contagem = select(func.count()).select_from(Place)
-
-    if cidade and cidade.strip():
-        consulta = consulta.where(col(Place.cidade) == cidade.strip())
-        contagem = contagem.where(col(Place.cidade) == cidade.strip())
-
-    if status_lead and status_lead.strip():
-        consulta = consulta.where(col(Place.status_lead) == status_lead.strip())
-        contagem = contagem.where(col(Place.status_lead) == status_lead.strip())
-
-    if nivel is not None:
-        if nivel == 0:
-            cond_n0 = (
-                (col(Place.presence_level) == 0)
-                | (col(Place.website_uri) == None)  # noqa: E711
-                | (col(Place.website_uri) == "")
-            )
-            consulta = consulta.where(cond_n0)
-            contagem = contagem.where(cond_n0)
-        else:
-            consulta = consulta.where(col(Place.presence_level) == nivel)
-            contagem = contagem.where(col(Place.presence_level) == nivel)
-
-    if busca and busca.strip():
-        termo = f"%{busca.strip()}%"
-        cond_busca = col(Place.display_name).ilike(termo) | col(
-            Place.formatted_address
-        ).ilike(termo)
-        consulta = consulta.where(cond_busca)
-        contagem = contagem.where(cond_busca)
-
-    if min_score > 0:
-        consulta = consulta.where(col(Place.score) >= min_score)
-        contagem = contagem.where(col(Place.score) >= min_score)
-
-    total_filtrado = sessao.exec(contagem).one()
-
-    # Ordena pelo maior score e depois pelos mais recentes
-    consulta = consulta.order_by(
-        col(Place.score).desc().nullslast(), col(Place.coletado_em).desc()
+@app.get("/app", include_in_schema=False)
+@app.get("/app/{caminho:path}", include_in_schema=False)
+def frontend_react(caminho: str = "") -> Response:
+    """Serve assets e rotas SPA sob /app sem capturar API ou painel antigo."""
+    raiz = FRONTEND_DIR.resolve()
+    arquivo = (raiz / caminho).resolve()
+    if not arquivo.is_relative_to(raiz):
+        raise HTTPException(status_code=404)
+    if arquivo.is_file():
+        return FileResponse(arquivo)
+    if caminho.startswith("assets/"):
+        raise HTTPException(status_code=404)
+    index_spa = raiz / "index.html"
+    if not index_spa.is_file():
+        raise HTTPException(status_code=503, detail="Build frontend indisponivel.")
+    html = index_spa.read_text(encoding="utf-8")
+    html = html.replace(
+        "</head>",
+        f'<meta name="mapscout-modo-revisao" content="{MODO_REVISAO}"></head>',
     )
-
-    offset = max(0, (pagina - 1) * limite)
-    places = list(sessao.exec(consulta.offset(offset).limit(limite)).all())
-
-    itens: list[dict[str, Any]] = []
-    for p in places:
-        itens.append(_preparar_item_lead(sessao, p))
-
-    return itens, total_filtrado
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
-@app.get("/", response_class=HTMLResponse)
+def _normalizar_nivel_vazio(valor: object) -> object:
+    return None if valor == "" else valor
+
+
+NivelFiltro = Annotated[
+    Annotated[int, Field(ge=0, le=9)] | None,
+    BeforeValidator(_normalizar_nivel_vazio),
+    Query(),
+]
+
+
+@app.get("/", include_in_schema=False)
+def entrada(request: Request, sessao: SessaoDep) -> Response:
+    """Seleciona a interface sem alterar dados nem aceitar URLs de retorno."""
+    if INTERFACE_PRINCIPAL == "react":
+        return RedirectResponse(
+            destino_react(filtros_entrada(request)),
+            status_code=303,
+            headers={"Cache-Control": "no-store"},
+        )
+    return index(request, sessao)
+
+
+@app.get("/legado", response_class=HTMLResponse, include_in_schema=False)
 def index(request: Request, sessao: SessaoDep) -> HTMLResponse:
     """Renderiza o painel principal do MapScout com métricas agregadas."""
-    total_leads = sessao.exec(select(func.count()).select_from(Place)).one()
-    sem_site = sessao.exec(
-        select(func.count())
-        .select_from(Place)
-        .where(
-            (col(Place.presence_level) == 0)
-            | (col(Place.website_uri) == None)  # noqa: E711
-            | (col(Place.website_uri) == "")
-        )
-    ).one()
-    site_fraco_ou_fora = sessao.exec(
-        select(func.count())
-        .select_from(Place)
-        .where(col(Place.presence_level).in_([1, 2, 3, 4, 5, 6, 8]))
-    ).one()
-    em_prospeccao = sessao.exec(
-        select(func.count())
-        .select_from(Place)
-        .where(col(Place.status_lead).in_(["contatado", "em_conversa", "proposta"]))
-    ).one()
+    stats = consultar_dashboard(sessao)
+    cidades = listar_cidades(sessao)
 
-    cidades = list(
-        sessao.exec(
-            select(Place.cidade)
-            .where(col(Place.cidade) != None, col(Place.cidade) != "")  # noqa: E711
-            .distinct()
-            .order_by(col(Place.cidade))
-        ).all()
-    )
-
-    leads, total_filtrado = _filtrar_leads(sessao, pagina=1, limite=50)
-    total_paginas = max(1, math.ceil(total_filtrado / 50))
-
-    stats = {
-        "total_leads": total_leads,
-        "sem_site": sem_site,
-        "site_fraco_ou_fora": site_fraco_ou_fora,
-        "em_prospeccao": em_prospeccao,
-    }
+    filtros = filtros_entrada(request)
+    campos = filtros.model_dump(exclude={"modo"})
+    leads, total_filtrado = _filtrar_leads(sessao, **campos)
+    total_paginas = max(1, math.ceil(total_filtrado / filtros.limite))
 
     return templates.TemplateResponse(
         request=request,
@@ -259,8 +304,8 @@ def index(request: Request, sessao: SessaoDep) -> HTMLResponse:
         context={
             "leads": leads,
             "total_filtrado": total_filtrado,
-            "pagina": 1,
-            "limite": 50,
+            **campos,
+            "filtros_entrada": campos,
             "total_paginas": total_paginas,
             "cidades": [c for c in cidades if c],
             "stats": stats,
@@ -273,13 +318,15 @@ def index(request: Request, sessao: SessaoDep) -> HTMLResponse:
 def filtrar_leads_endpoint(
     request: Request,
     sessao: SessaoDep,
-    busca: str | None = Query(default=None),
-    cidade: str | None = Query(default=None),
-    nivel: int | None = Query(default=None),
-    status_lead: str | None = Query(default=None),
-    min_score: float = Query(default=0.0),
-    pagina: int = Query(default=1),
-    limite: int = Query(default=50),
+    busca: str | None = Query(default=None, max_length=200),
+    cidade: str | None = Query(default=None, max_length=200),
+    nivel: NivelFiltro = None,
+    status_lead: Annotated[
+        StatusLead | None, BeforeValidator(_normalizar_nivel_vazio)
+    ] = None,
+    min_score: float = Query(default=0.0, ge=0, allow_inf_nan=False),
+    pagina: int = Query(default=1, ge=1),
+    limite: int = Query(default=50, ge=1, le=100),
 ) -> HTMLResponse:
     """Endpoint HTMX que retorna apenas a tabela de leads filtrada com paginação."""
     leads, total_filtrado = _filtrar_leads(
@@ -318,10 +365,12 @@ def detalhar_lead_modal(
     if not place:
         raise HTTPException(status_code=404, detail="Lead não encontrado")
 
-    score = place.score or calcular_score_lead(place)
-    abordagem = gerar_rascunho_abordagem(place, sessao=sessao)
-    link_whats = formatar_link_whatsapp(
-        place.national_phone_number, abordagem.mensagem_whatsapp
+    score = score_efetivo(place)
+    abordagem = consultar_abordagem_cache(sessao, place).abordagem
+    link_whats = (
+        formatar_link_whatsapp(place.national_phone_number, abordagem.mensagem_whatsapp)
+        if abordagem
+        else ""
     )
     notas = listar_notas_lead(sessao, place_id)
 
@@ -342,11 +391,14 @@ def detalhar_lead_modal(
 def kanban_endpoint(
     request: Request,
     sessao: SessaoDep,
-    busca: str | None = None,
-    cidade: str | None = None,
-    nivel: int | None = None,
-    min_score: float = 0.0,
-    limite_por_coluna: int = 25,
+    busca: str | None = Query(default=None, max_length=200),
+    cidade: str | None = Query(default=None, max_length=200),
+    nivel: NivelFiltro = None,
+    min_score: float = Query(default=0.0, ge=0, allow_inf_nan=False),
+    limite_por_coluna: int = Query(default=25, ge=1, le=100),
+    status_lead: Annotated[
+        StatusLead | None, BeforeValidator(_normalizar_nivel_vazio)
+    ] = None,
 ) -> HTMLResponse:
     """Retorna o quadro Kanban com os top leads mais quentes de cada etapa comercial."""
     status_lista = [
@@ -360,6 +412,9 @@ def kanban_endpoint(
     leads_por_status: dict[str, list[dict[str, Any]]] = {}
 
     for st in status_lista:
+        if status_lead is not None and status_lead.value != st:
+            leads_por_status[st] = []
+            continue
         leads_col, _ = _filtrar_leads(
             sessao,
             busca=busca,
@@ -387,26 +442,77 @@ async def atualizar_status_lead_endpoint(
     sessao: SessaoDep,
     status: str | None = Query(default=None),
 ) -> HTMLResponse:
-    """Atualiza o estágio do lead e devolve a visualização Kanban atualizada."""
-    status_final = status
-    if not status_final:
-        corpo = (await request.body()).decode("utf-8")
-        parsed = parse_qs(corpo)
-        if parsed.get("status"):
-            status_final = parsed["status"][0]
-        elif parsed.get("novo_status"):
-            status_final = parsed["novo_status"][0]
+    """Atualiza o estágio e devolve o fragmento correspondente ao alvo HTMX."""
+    parsed = await ler_formulario(
+        request,
+        {
+            "status",
+            "novo_status",
+            "busca",
+            "cidade",
+            "nivel",
+            "status_lead",
+            "min_score",
+            "modo",
+            "pagina",
+            "limite",
+            "ordenacao",
+        },
+    )
+    candidatos = [
+        v for v in (status, parsed.get("status"), parsed.get("novo_status")) if v
+    ]
+    if len(set(candidatos)) != 1:
+        raise HTTPException(422, "Status ausente ou ambiguo.")
+    dados_status = validar_formulario(StatusLeadRequest, {"status_lead": candidatos[0]})
+    filtros = validar_formulario(
+        ExportacaoFiltros,
+        {
+            k: v
+            for k, v in parsed.items()
+            if k in ExportacaoFiltros.model_fields and v != ""
+        },
+    )
+    modo = parsed.get("modo", "kanban")
+    if modo not in {"kanban", "tabela"}:
+        raise HTTPException(422, "Modo invalido.")
+    if sessao.get(Place, place_id) is None:
+        raise HTTPException(404, "Lead nao encontrado.")
+    atualizar_status_lead(sessao, place_id, dados_status.status_lead.value)
 
-    if status_final:
-        atualizar_status_lead(sessao, place_id, status_final)
+    if request.headers.get("HX-Target") == f"lead-row-{place_id}":
+        place = sessao.get(Place, place_id)
+        if place is None:
+            raise HTTPException(status_code=404, detail="Lead não encontrado")
+        return templates.TemplateResponse(
+            request=request,
+            name="partials/linha_lead.html",
+            context={"item": _preparar_item_lead(sessao, place)},
+        )
 
+    nivel, min_score = filtros.nivel, filtros.min_score
+    busca, cidade = filtros.busca, filtros.cidade
+    if modo == "tabela":
+        return filtrar_leads_endpoint(
+            request,
+            sessao,
+            busca=busca,
+            cidade=cidade,
+            nivel=nivel,
+            status_lead=filtros.status_lead,
+            min_score=min_score,
+            pagina=1,
+            limite=50,
+        )
     return kanban_endpoint(
-        request=request,
-        sessao=sessao,
-        busca=None,
-        cidade=None,
-        nivel=None,
-        min_score=0.0,
+        request,
+        sessao,
+        busca=busca,
+        cidade=cidade,
+        nivel=nivel,
+        min_score=min_score,
+        limite_por_coluna=25,
+        status_lead=filtros.status_lead,
     )
 
 
@@ -417,13 +523,14 @@ async def adicionar_nota_endpoint(
     sessao: SessaoDep,
 ) -> HTMLResponse:
     """Adiciona anotação de contato e histórico ao lead."""
-    corpo = (await request.body()).decode("utf-8")
-    dados = parse_qs(corpo)
-    texto = dados.get("texto", [""])[0]
-    usuario = getattr(request.state, "usuario", "davi")
-
-    if texto.strip():
-        adicionar_nota_lead(sessao, place_id=place_id, texto=texto, autor=usuario)
+    dados = validar_formulario(
+        NotaRequest, dict(await ler_formulario(request, {"texto"}))
+    )
+    if sessao.get(Place, place_id) is None:
+        raise HTTPException(404, "Lead nao encontrado.")
+    adicionar_nota_lead(
+        sessao, place_id=place_id, texto=dados.texto, autor=request.state.usuario
+    )
 
     notas = listar_notas_lead(sessao, place_id)
     html_itens = []
@@ -435,8 +542,8 @@ async def adicionar_nota_endpoint(
             'border-radius: 4px; padding: 6px 10px; font-size: 12px;">'
             f'<div style="display: flex; justify-content: space-between; '
             f'color: var(--text-dim); font-size: 10px; margin-bottom: 2px;">'
-            f"<span>👤 {n.autor}</span><span>{dt_str}</span></div>"
-            f'<div style="color: #fff;">{n.texto}</div></div>'
+            f"<span>👤 {escape(n.autor)}</span><span>{dt_str}</span></div>"
+            f'<div style="color: #fff;">{escape(n.texto)}</div></div>'
         )
 
     conteudo = "\n".join(html_itens) or (
@@ -446,13 +553,18 @@ async def adicionar_nota_endpoint(
     return HTMLResponse(content=conteudo)
 
 
+@app.post("/api/leads/{place_id}/block", response_class=HTMLResponse)
 @app.post("/api/lead/{place_id}/block", response_class=HTMLResponse)
-def bloquear_lead_endpoint(
+async def bloquear_lead_endpoint(
+    request: Request,
     place_id: str,
     sessao: SessaoDep,
 ) -> HTMLResponse:
     """Registra opt-out definitivo do lead e remove da visualização."""
+    await ler_formulario(request, set())
     place = sessao.get(Place, place_id)
+    if place is None:
+        raise HTTPException(404, "Lead nao encontrado.")
     if place:
         adicionar_blocklist(
             sessao,
@@ -469,19 +581,28 @@ def bloquear_lead_endpoint(
 @app.get("/exportar")
 def exportar_csv_endpoint(
     sessao: SessaoDep,
-) -> FileResponse:
-    """Gera e faz o download direto do arquivo CSV de leads qualificados."""
-    caminho_csv = BASE_DIR.parent.parent.parent / "leads_mapscout.csv"
-    exportar_leads_qualificados(
-        sessao,
-        caminho_csv,
-        formato="csv",
-    )
-
-    return FileResponse(
-        path=caminho_csv,
-        filename="leads_mapscout.csv",
+) -> Response:
+    """Baixa CSV com cache valido sem gerar abordagens durante o GET."""
+    try:
+        conteudo, _ = gerar_conteudo_qualificado(
+            sessao, formato="csv", gerar_abordagens=False
+        )
+    except ConsentimentoError:
+        return HTMLResponse(
+            "Existem abordagens ausentes ou invalidas. "
+            '<a href="/app/leads">Abra a previa no painel React para autorizar '
+            "explicitamente a geracao e exportar.</a>",
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
+    return Response(
+        conteudo,
         media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="leads_mapscout.csv"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -506,17 +627,21 @@ def favicon_endpoint() -> HTMLResponse:
 
 
 @app.get("/api/cidades/busca")
-def buscar_cidades_endpoint(q: str = Query(default="")) -> list[dict[str, Any]]:
+def buscar_cidades_endpoint(
+    q: str = Query(default="", max_length=200),
+) -> list[dict[str, Any]]:
     """Busca cidades brasileiras por nome e devolve coordenadas geográficas."""
     return buscar_cidades(q)
 
 
 @app.get("/api/geo/deslocamento")
 def geo_deslocamento_endpoint(
-    lat: float = Query(...),
-    lng: float = Query(...),
-    direcao: str = Query(...),
-    distancia_km: float = Query(default=5.0),
+    lat: float = Query(..., ge=-90, le=90, allow_inf_nan=False),
+    lng: float = Query(..., ge=-180, le=180, allow_inf_nan=False),
+    direcao: Literal[
+        "norte", "sul", "leste", "oeste", "nordeste", "noroeste", "sudeste", "sudoeste"
+    ] = Query(...),
+    distancia_km: float = Query(default=5.0, gt=0, le=100, allow_inf_nan=False),
 ) -> dict[str, float]:
     """Calcula novo par lat/lng deslocando centro em km."""
     nova_lat, nova_lng = calcular_deslocamento_coordenadas(
@@ -542,36 +667,19 @@ def modal_nova_varredura(request: Request, sessao: SessaoDep) -> HTMLResponse:
 @app.post("/api/jobs/varrer", response_class=HTMLResponse)
 async def iniciar_varredura_endpoint(request: Request) -> HTMLResponse:
     """Dispara uma varredura geográfica em background e devolve o banner de status."""
-    corpo = (await request.body()).decode("utf-8")
-    dados = parse_qs(corpo)
-
-    categoria = dados.get("categoria", ["dentista"])[0].strip()
-    cidade = dados.get("cidade", ["Campinas"])[0].strip()
-    lat_str = dados.get("lat", [""])[0].strip()
-    lng_str = dados.get("lng", [""])[0].strip()
-    raio_str = dados.get("raio_km", ["5.0"])[0].strip()
-    passo_str = dados.get("passo_m", ["1000.0"])[0].strip()
-
-    # Se o usuário digitou uma cidade conhecida, usa as coordenadas dela automaticamente
-    coords = obter_coordenadas_cidade(cidade)
-    if coords and (not lat_str or not lng_str or lat_str == "-22.9056"):
-        lat, lng = coords
-    else:
-        lat = float(lat_str) if lat_str else -22.9056
-        lng = float(lng_str) if lng_str else -47.0608
-
-    raio_km = float(raio_str) if raio_str else 5.0
-    passo_m = float(passo_str) if passo_str else 1000.0
-
-    gerenciador_tarefas.iniciar_varredura(
-        categoria=categoria,
-        cidade=cidade,
-        lat=lat,
-        lng=lng,
-        raio_km=raio_km,
-        passo_m=passo_m,
-        engine=_engine,
+    formulario = await ler_formulario(request, set(VarreduraRequest.model_fields))
+    dados = validar_formulario(
+        VarreduraRequest, {k: v for k, v in formulario.items() if v != ""}
     )
+    try:
+        sucesso = gerenciador_tarefas.iniciar_varredura(
+            **dados.model_dump(), engine=_engine
+        )
+    except Exception:
+        gerenciador_tarefas.falhar_inicio()
+        raise HTTPException(503, "Nao foi possivel iniciar a varredura.") from None
+    if not sucesso:
+        raise HTTPException(409, "Operacao incompatível em execucao.")
     return templates.TemplateResponse(
         request=request,
         name="partials/job_status.html",
@@ -582,15 +690,23 @@ async def iniciar_varredura_endpoint(request: Request) -> HTMLResponse:
 @app.post("/api/jobs/enriquecer", response_class=HTMLResponse)
 async def iniciar_enriquecimento_endpoint(
     request: Request,
-    limite: int | None = Query(default=None),
-    concorrencia: int = Query(default=5),
+    limite: int | None = Query(default=None, ge=1),
+    concorrencia: int = Query(default=5, ge=1, le=20),
 ) -> HTMLResponse:
     """Dispara o diagnóstico e enriquecimento de presença digital em background."""
-    gerenciador_tarefas.iniciar_enriquecimento(
-        engine=_engine,
-        limite=limite,
-        concorrencia=concorrencia,
+    await ler_formulario(request, set())
+    dados = validar_formulario(
+        EnriquecimentoRequest, {"limite": limite, "concorrencia": concorrencia}
     )
+    try:
+        sucesso = gerenciador_tarefas.iniciar_enriquecimento(
+            engine=_engine, **dados.model_dump()
+        )
+    except Exception:
+        gerenciador_tarefas.falhar_inicio()
+        raise HTTPException(503, "Nao foi possivel iniciar o enriquecimento.") from None
+    if not sucesso:
+        raise HTTPException(409, "Operacao incompatível em execucao.")
     return templates.TemplateResponse(
         request=request,
         name="partials/job_status.html",
@@ -601,7 +717,12 @@ async def iniciar_enriquecimento_endpoint(
 @app.post("/api/jobs/cancelar", response_class=HTMLResponse)
 async def cancelar_job_endpoint(request: Request) -> HTMLResponse:
     """Cancela a tarefa em segundo plano em execução."""
-    gerenciador_tarefas.cancelar()
+    dados = await ler_formulario(request, {"execucao_id"})
+    identidade = dados.get("execucao_id")
+    if not identidade or identidade != gerenciador_tarefas.execucao_id:
+        raise HTTPException(404, "Execucao nao encontrada neste processo.")
+    if not gerenciador_tarefas.cancelar(identidade):
+        raise HTTPException(409, "Operacao nao admite cancelamento ou ja encerrou.")
     return templates.TemplateResponse(
         request=request,
         name="partials/job_status.html",
@@ -616,23 +737,53 @@ def modal_automacoes(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="partials/automacoes_modal.html",
-        context={"tarefas": tarefas},
+        context={
+            "tarefas": tarefas,
+            "processo_id": consultar_automacoes()["processo_id"],
+        },
     )
 
 
 @app.post("/api/automacoes/{job_id}/executar", response_class=HTMLResponse)
-async def disparar_automacao_endpoint(job_id: str) -> HTMLResponse:
+async def disparar_automacao_endpoint(request: Request, job_id: str) -> HTMLResponse:
     """Dispara a execução imediata sob demanda de uma rotina do APScheduler."""
-    sucesso = await executar_tarefa_agora(job_id, engine=_engine)
-    if sucesso:
+    formulario = await ler_formulario(request, {"confirmar", "processo_id"})
+    dados = validar_formulario(
+        ExecutarRotinaRequest,
+        {
+            **formulario,
+            "confirmar": formulario.get("confirmar") == "true",
+        },
+    )
+    validar_execucao_rotina(job_id, dados.processo_id)
+    resultado = await executar_rotina_manual(job_id, engine=_engine)
+    if resultado and resultado.estado == "concluido":
+        if job_id == "conformidade_google":
+            return HTMLResponse(
+                "Verificação concluída. Refresh cadastral não implementado; "
+                "as datas de checagem foram preservadas."
+            )
         return HTMLResponse(
             '<span style="color: var(--accent-green); '
             'font-size: 13px; font-weight: 600;">'
             "✓ Rotina executada com sucesso agora!</span>"
         )
+    mensagem = (
+        {
+            "parcialmente_concluido": (
+                "Rotina parcialmente concluida; houve falhas individuais."
+            ),
+            "ignorado_conflito": "Rotina ignorada por conflito operacional.",
+            "falhou": "Rotina falhou. Consulte o estado antes de repetir.",
+        }.get(resultado.estado, "Resultado desconhecido.")
+        if resultado
+        else "Rotina nao encontrada."
+    )
     return HTMLResponse(
-        '<span style="color: var(--accent-red); font-size: 13px;">'
-        "Rotina não encontrada.</span>"
+        mensagem,
+        status_code=409
+        if resultado and resultado.estado == "ignorado_conflito"
+        else 503,
     )
 
 
@@ -641,7 +792,9 @@ def login_page(request: Request) -> Response:
     """Renderiza a página de login ou redireciona para o painel se já logado."""
     token = request.cookies.get(COOKIE_NAME)
     if token and validar_token_sessao(token):
-        return RedirectResponse(url="/", status_code=303)
+        return RedirectResponse(
+            url="/legado" if INTERFACE_PRINCIPAL == "react" else "/", status_code=303
+        )
 
     return templates.TemplateResponse(
         request=request,
@@ -653,22 +806,27 @@ def login_page(request: Request) -> Response:
 @app.post("/login", response_class=HTMLResponse)
 async def login_post(request: Request) -> Response:
     """Valida as credenciais enviadas e estabelece a sessão segura."""
-    corpo = (await request.body()).decode("utf-8")
-    dados = parse_qs(corpo)
-
-    usuario = dados.get("usuario", [""])[0].strip()
-    senha = dados.get("senha", [""])[0]
+    dados = validar_formulario(
+        LoginRequest, dict(await ler_formulario(request, {"usuario", "senha"}))
+    )
+    usuario, senha = dados.usuario.strip(), dados.senha
 
     if verificar_credenciais(usuario, senha):
-        token = gerar_token_sessao(usuario)
-        resposta = RedirectResponse(url="/", status_code=303)
-        resposta.set_cookie(
-            key=COOKIE_NAME,
-            value=token,
-            max_age=30 * 86400,
-            httponly=True,
-            samesite="lax",
+        try:
+            token = gerar_token_sessao(usuario)
+        except RuntimeError:
+            return templates.TemplateResponse(
+                request=request,
+                name="login.html",
+                context={
+                    "erro": "Autenticação indisponível: configure a chave de sessão."
+                },
+                status_code=503,
+            )
+        resposta = RedirectResponse(
+            url="/legado" if INTERFACE_PRINCIPAL == "react" else "/", status_code=303
         )
+        definir_cookie_sessao(resposta, token, request.url.scheme == "https")
         return resposta
 
     return templates.TemplateResponse(
@@ -680,6 +838,12 @@ async def login_post(request: Request) -> Response:
 
 
 @app.get("/logout")
+def logout_confirmacao(request: Request) -> Response:
+    """Exibe confirmacao sem alterar a sessao no GET."""
+    return templates.TemplateResponse(request=request, name="logout.html", context={})
+
+
+@app.post("/logout")
 def logout_endpoint() -> RedirectResponse:
     """Encerra a sessão do usuário limpando o cookie seguro."""
     resposta = RedirectResponse(url="/login", status_code=303)
@@ -692,4 +856,3 @@ def logout_endpoint() -> RedirectResponse:
 def ping_endpoint() -> dict[str, str]:
     """Endpoint de healthcheck para monitoramento e keep-alive do Render."""
     return {"status": "ok"}
-

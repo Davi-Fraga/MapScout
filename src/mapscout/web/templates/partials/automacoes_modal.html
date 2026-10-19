@@ -25,6 +25,8 @@
                     <button 
                         class="btn btn-secondary btn-sm"
                         hx-post="/api/automacoes/{{ tarefa.id }}/executar"
+                        hx-vals='{{ {"confirmar": "true", "processo_id": processo_id} | tojson }}'
+                        hx-confirm="Executar esta rotina agora? Aguarde o resultado antes de repetir."
                         hx-target="#msg-automacao-{{ tarefa.id }}"
                         hx-swap="innerHTML"
                         style="white-space: nowrap;"
@@ -55,7 +57,7 @@
 
         <div style="margin-top: 16px; padding: 12px; background: rgba(59, 130, 246, 0.08); border-radius: 8px; border: 1px solid rgba(59, 130, 246, 0.2); font-size: 12px; color: #93c5fd; display: flex; align-items: flex-start; gap: 8px;">
             <i data-lucide="info" class="lucide-icon-sm" style="flex-shrink: 0; margin-top: 2px;"></i>
-            <span><strong>Regra do Sistema:</strong> Conforme termos da Places API, os dados de ficha cadastrais são re-checados a cada 60 dias para manter a base sempre legal e atualizada.</span>
+            <span>Dados com mais de 60 dias são sinalizados para revisão. O refresh cadastral Google ainda está pendente; esta rotina não renova os dados nem a data de checagem.</span>
         </div>
 
         <div class="modal-actions" style="margin-top: 16px;">

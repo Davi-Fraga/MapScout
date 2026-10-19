@@ -9,20 +9,21 @@ import secrets
 import time
 
 COOKIE_NAME = "mapscout_session"
-SECRET_PADRAO = "mapscout-secret-chave-padrao-producao-substitua-se-quiser"
 
 
 def obter_chave_secreta() -> str:
     """Retorna a chave de assinatura de tokens a partir das variáveis de ambiente."""
-    return os.environ.get("MAPSCOUT_SECRET_KEY", SECRET_PADRAO)
+    chave = os.environ.get("MAPSCOUT_SECRET_KEY", "").strip()
+    if not chave:
+        raise RuntimeError("Configure MAPSCOUT_SECRET_KEY para habilitar sessões.")
+    return chave
 
 
 def obter_usuarios_autorizados() -> dict[str, str]:
     """Carrega os usuários e senhas autorizados da variável MAPSCOUT_USERS."""
     bruto = os.environ.get("MAPSCOUT_USERS")
     if not bruto or not bruto.strip():
-        # Usuário e senha padrão de primeiro acesso se não configurado
-        return {"admin": "admin123"}
+        return {}
 
     bruto_limpo = bruto.strip().strip("'\"")
     # Aceita separação por vírgula, ponto e vírgula ou quebras de linha
@@ -42,9 +43,6 @@ def obter_usuarios_autorizados() -> dict[str, str]:
             s_limpo = s.strip().strip("'\"")
             if u_limpo and s_limpo:
                 usuarios[u_limpo] = s_limpo
-
-    if not usuarios:
-        usuarios["admin"] = "admin123"
 
     return usuarios
 
@@ -97,7 +95,10 @@ def validar_token_sessao(
     if agora - ts > limite_segundos or ts > agora + 300:
         return None
 
-    secret = chave or obter_chave_secreta()
+    try:
+        secret = chave or obter_chave_secreta()
+    except RuntimeError:
+        return None
     payload = f"{usuario}:{ts}"
     assinatura_esperada = hmac.new(
         secret.encode("utf-8"),

@@ -82,10 +82,18 @@ async def enriquecer_lote(
                 ao_progredir(contador, total)
             return resultado
 
+    async def _reunir(cli: httpx.AsyncClient) -> list[Place]:
+        # Nao liberar a operacao enquanto requests irmas de uma falha ainda rodam.
+        resultados = await asyncio.gather(
+            *[_processar(p, cli) for p in places], return_exceptions=True
+        )
+        for resultado in resultados:
+            if isinstance(resultado, BaseException):
+                raise resultado
+        return [resultado for resultado in resultados if isinstance(resultado, Place)]
+
     if client is not None:
-        tarefas = [_processar(p, client) for p in places]
-        return await asyncio.gather(*tarefas)
+        return await _reunir(client)
 
     async with httpx.AsyncClient() as novo_cli:
-        tarefas = [_processar(p, novo_cli) for p in places]
-        return await asyncio.gather(*tarefas)
+        return await _reunir(novo_cli)

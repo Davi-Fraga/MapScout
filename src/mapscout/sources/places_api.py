@@ -8,6 +8,7 @@ import os
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +26,27 @@ METROS_POR_GRAU_LAT = 111_320.0
 
 Dormir = Callable[[float], Awaitable[None]]
 """Função de espera; injetável para que os testes não durmam de verdade."""
+
+
+class QuotaAtingidaError(RuntimeError):
+    """Nenhuma tentativa adicional cabe no teto diario configurado."""
+
+
+class ControleChamada(Protocol):
+    """Orcamento e auditoria injetaveis, aplicados a cada tentativa HTTP."""
+
+    async def aguardar(self) -> None:
+        """Respeita o intervalo entre tentativas."""
+        ...
+
+    def reservar(self, field_mask: str) -> int:
+        """Reserva atomicamente uma tentativa antes de enviar HTTP."""
+        ...
+
+    def concluir(self, identificador: int, registro: RegistroChamada) -> None:
+        """Completa o registro reservado sem contar a tentativa duas vezes."""
+        ...
+
 
 CAMPOS_PADRAO: tuple[str, ...] = (
     "id",
@@ -160,11 +182,24 @@ async def _postar_com_retry(
     field_mask: str,
     chamadas: list[RegistroChamada],
     dormir: Dormir,
+    controle: ControleChamada | None = None,
 ) -> dict[str, object]:
     """Faz o POST com backoff exponencial em 429 e 5xx, registrando cada tentativa."""
     resposta: httpx.Response | None = None
     for tentativa in range(1, MAX_TENTATIVAS + 1):
-        resposta = await cliente.post(ENDPOINT, json=corpo, headers=cabecalhos)
+        identificador = None
+        if controle is not None:
+            await controle.aguardar()
+            identificador = controle.reservar(field_mask)
+        instante = datetime.now(UTC)
+        try:
+            resposta = await cliente.post(ENDPOINT, json=corpo, headers=cabecalhos)
+        except BaseException:
+            registro = RegistroChamada(ENDPOINT, instante, 0, field_mask, -1)
+            chamadas.append(registro)
+            if controle is not None and identificador is not None:
+                controle.concluir(identificador, registro)
+            raise
         dados = _corpo_json(resposta)
         places = dados.get("places")
         chamadas.append(
@@ -176,6 +211,8 @@ async def _postar_com_retry(
                 status_code=resposta.status_code,
             )
         )
+        if controle is not None and identificador is not None:
+            controle.concluir(identificador, chamadas[-1])
         if resposta.status_code in STATUS_RETENTAVEIS and tentativa < MAX_TENTATIVAS:
             await dormir(BACKOFF_BASE_S * 2 ** (tentativa - 1))
             continue
@@ -204,6 +241,7 @@ async def buscar_texto(
     api_key: str | None = None,
     cliente: httpx.AsyncClient | None = None,
     dormir: Dormir = asyncio.sleep,
+    controle: ControleChamada | None = None,
 ) -> ResultadoBusca:
     """Busca lugares por texto, paginando até max_paginas e registrando as chamadas."""
     field_mask = montar_field_mask(campos)
@@ -232,7 +270,7 @@ async def buscar_texto(
                 corpo["pageToken"] = token
 
             dados = await _postar_com_retry(
-                http, corpo, cabecalhos, field_mask, chamadas, dormir
+                http, corpo, cabecalhos, field_mask, chamadas, dormir, controle
             )
             pagina = PaginaResposta.model_validate(dados)
             encontrados.extend(pagina.places)

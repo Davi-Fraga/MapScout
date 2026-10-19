@@ -1,0 +1,75 @@
+# Disposable local demonstration only. Never use these fake credentials in production.
+services:
+  backend:
+    build:
+      context: ..
+    image: mapscout:${MAPSCOUT_LOCAL_PROJECT:?Set an exclusive local project}
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DATABASE_URL: sqlite:////data/validation-mapscout.db
+      PYTHON_DOTENV_DISABLED: "1"
+      MAPSCOUT_DEPLOYMENT_VALIDATION: "1"
+      MAPSCOUT_INTERFACE_PRINCIPAL: ${MAPSCOUT_INTERFACE_PRINCIPAL:-react}
+      MAPSCOUT_MODO_REVISAO: desativado
+      MAPSCOUT_SECRET_KEY: artificial-local-key-never-for-production
+      MAPSCOUT_USERS: validation:validation-only
+      GOOGLE_MAPS_API_KEY: artificial-disabled
+      MAPSCOUT_TETO_CHAMADAS_DIA: "0"
+      MAPSCOUT_RATE_LIMIT_RPS: "2"
+    command:
+      - python
+      - -m
+      - uvicorn
+      - mapscout.web.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --workers
+      - "1"
+      - --lifespan
+      - "off"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - 172.30.79.2
+    volumes:
+      - data:/data
+      - backups:/backups
+    networks:
+      application:
+        ipv4_address: 172.30.79.3
+    deploy:
+      replicas: 1
+  proxy:
+    image: nginx:1.28.0-alpine3.21@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    depends_on:
+      backend:
+        condition: service_healthy
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:11443:443"
+    environment:
+      MAPSCOUT_HOST: localhost
+      NGINX_ENVSUBST_FILTER: ^MAPSCOUT_HOST$
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${MAPSCOUT_LOCAL_TLS_DIR:?Set an exclusive artificial certificate directory}:/etc/nginx/tls:ro
+    networks:
+      application:
+        ipv4_address: 172.30.79.2
+      ingress: {}
+networks:
+  application:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.79.0/24
+  ingress: {}
+volumes:
+  data:
+  backups:

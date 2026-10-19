@@ -3,12 +3,35 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 RATE_LIMIT_RPS_PADRAO = 2.0
 TETO_CHAMADAS_DIA_PADRAO = 500
 PASSO_PADRAO_M = 1200.0
 RAIO_MINIMO_M = 300.0
 LIMIAR_SATURACAO = 55
+
+ModoRevisao = Literal["desativado", "consulta", "qualificacao"]
+
+
+def modo_revisao() -> ModoRevisao:
+    """Le o modo tecnico de instancia sem aceitar valores desconhecidos."""
+    valor = os.environ.get("MAPSCOUT_MODO_REVISAO", "desativado")
+    if valor == "desativado":
+        return "desativado"
+    if valor == "consulta":
+        return "consulta"
+    if valor == "qualificacao":
+        return "qualificacao"
+    raise ValueError("MAPSCOUT_MODO_REVISAO invalido; inicializacao recusada.")
+
+
+def interface_principal() -> Literal["legado", "react"]:
+    """Le a selecao de entrada e recusa valores invalidos antes do startup."""
+    valor = os.environ.get("MAPSCOUT_INTERFACE_PRINCIPAL", "legado")
+    if valor not in {"legado", "react"}:
+        raise ValueError("MAPSCOUT_INTERFACE_PRINCIPAL deve ser legado ou react.")
+    return "react" if valor == "react" else "legado"
 
 
 def _float_do_ambiente(nome: str, padrao: float) -> float:

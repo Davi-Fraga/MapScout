@@ -1,0 +1,5 @@
+# Offline restore creates this NEW file; the previous DB remains untouched.
+services:
+  backend:
+    environment:
+      DATABASE_URL: sqlite:////data/restored-mapscout.db

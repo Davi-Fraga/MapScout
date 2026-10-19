@@ -94,7 +94,8 @@ async def test_retoma_de_onde_parou_sem_repetir_chamada_paga(
     assert primeira.celulas_visitadas == 2
     with abrir_sessao(engine) as sessao:
         assert len(listar_celulas(sessao, CATEGORIA)) == 2
-        assert contar_api_calls(sessao) == 2
+        # A tentativa interrompida tambem permanece na auditoria de custo.
+        assert contar_api_calls(sessao) == 3
     assert len(servidos_1) == 2
 
     # --- Execução 2: processo novo, mesmo banco, mesmo grid ---
@@ -112,8 +113,8 @@ async def test_retoma_de_onde_parou_sem_repetir_chamada_paga(
 
     with abrir_sessao(engine_2) as sessao:
         assert len(listar_celulas(sessao, CATEGORIA)) == 4
-        # 4 chamadas no total, não 6: as duas primeiras células não foram repagas.
-        assert contar_api_calls(sessao) == 4
+        # Quatro respostas + uma tentativa interrompida, sem repetir celulas salvas.
+        assert contar_api_calls(sessao) == 5
 
 
 @respx.mock

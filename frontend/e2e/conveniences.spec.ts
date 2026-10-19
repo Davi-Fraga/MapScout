@@ -1,0 +1,57 @@
+import { test, expect } from './fixtures';
+
+test('rascunho local seguro, cache preservado e presets sem inicio automatico', async ({ page, context }, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/app/leads/preview-41?cidade=Campinas&pagina=2');
+  await page.getByLabel('Usuário').fill('preview');
+  await page.getByLabel('Senha').fill('preview-local');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Empresa de teste 41', exact: true })).toBeVisible();
+  if (!(await (await page.request.get('/api/v1/leads/preview-41/abordagem')).json()).abordagem) {
+    await page.getByRole('button', { name: 'Gerar / obter abordagem' }).click();
+  }
+  await expect(page.getByLabel('Rascunho WhatsApp')).toBeVisible();
+  const original = await (await page.request.get('/api/v1/leads/preview-41/abordagem')).json();
+  let posts = 0;
+  page.on('request', (request) => { if (request.method() === 'POST') posts++; });
+  const text = '<script>window.draftXss=1</script> Ajuste humano & local\nSegunda linha';
+  await page.getByLabel('Rascunho WhatsApp').fill(text);
+  await page.getByRole('button', { name: 'Copiar WhatsApp' }).click();
+  await expect(page.getByText('Texto copiado.')).toBeVisible();
+  expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(text);
+  const url = new URL((await page.getByRole('link', { name: 'Abrir WhatsApp' }).getAttribute('href'))!);
+  expect(url.hostname).toBe('wa.me'); expect(url.searchParams.get('text')).toBe(text);
+  await expect(page.getByRole('link', { name: 'Abrir WhatsApp' })).toHaveAttribute('rel', 'noopener noreferrer');
+  expect(await (await page.request.get('/api/v1/leads/preview-41/abordagem')).json()).toEqual(original);
+  expect(await page.evaluate(() => 'draftXss' in window)).toBe(false);
+  await page.locator('.approach-section').screenshot({ path: `test-results/draft-${info.project.name}.png` });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.goto('/app/leads/preview-47');
+  await expect(page.getByRole('heading', { name: 'Empresa de teste 47', exact: true })).toBeVisible();
+  await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+  await page.goto('/app/leads/preview-41');
+  await expect(page.getByLabel('Rascunho WhatsApp')).toHaveValue(original.abordagem.mensagem_whatsapp);
+  await page.getByLabel('Rascunho WhatsApp').fill('Descartar no refresh');
+  await page.reload();
+  await expect(page.getByLabel('Rascunho WhatsApp')).toHaveValue(original.abordagem.mensagem_whatsapp);
+  expect(posts).toBe(0);
+  await page.getByRole('link', { name: 'Operações', exact: true }).click();
+  await page.getByRole('button', { name: 'Estética', exact: true }).click();
+  await expect(page.getByLabel('Categoria', { exact: true })).toHaveValue('clinica de estetica');
+  await page.getByRole('button', { name: 'Santos/SP', exact: true }).click();
+  await expect(page.getByLabel('Cidade', { exact: true })).toHaveValue('Santos');
+  await page.getByText('Centro manual', { exact: true }).click();
+  await expect(page.getByLabel('Latitude')).toHaveValue('-23.9608');
+  await expect(page.getByLabel('Longitude')).toHaveValue('-46.3336');
+  await page.getByLabel('Categoria', { exact: true }).fill('Livre');
+  await page.getByLabel('Latitude').fill('-10');
+  await expect(page.getByLabel('Latitude')).toHaveValue('-10');
+  await page.getByLabel('Categoria', { exact: true }).fill('');
+  await page.getByRole('button', { name: 'Iniciar varredura', exact: true }).click();
+  expect(posts).toBe(0);
+  await page.screenshot({ path: `test-results/presets-${info.project.name}.png`, fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(errors).toEqual([]);
+});
