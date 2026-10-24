@@ -3,3 +3,5 @@ services:
   backend:
     environment:
       DATABASE_URL: sqlite:////data/restored-mapscout.db
+      # Restore validation must never inherit operational opt-in.
+      MAPSCOUT_SCHEDULER: desativado

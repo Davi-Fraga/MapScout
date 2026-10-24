@@ -41,4 +41,6 @@ USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+# Provision SQLite explicitly with python -m mapscout.cli preparar-banco first.
+# No schema preparation belongs in this CMD; see deploy/PREPARACAO_SQLITE.md.
 CMD ["sh", "-c", "exec python -m uvicorn mapscout.web.app:app --host 0.0.0.0 --port \"${PORT:-8000}\" --workers 1 --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import socket
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,13 @@ import pytest
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
-from mapscout.db.session import criar_tabelas
+from mapscout.db.session import criar_engine
 from mapscout.sources.places_api import ENDPOINT, Dormir
 
-# The app creates its engine during test collection, before fixtures can run.
+# Keep import-time configuration artificial; schema is prepared by the fixture.
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ["MAPSCOUT_SCHEDULER"] = "desativado"
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -74,19 +76,18 @@ def url_places() -> str:
 
 
 @pytest.fixture
-def engine_memoria() -> Iterator[Engine]:
-    """Engine SQLite em arquivo temporário com as tabelas já criadas."""
-    from sqlalchemy.pool import StaticPool
-    from sqlmodel import create_engine
+def engine_memoria(tmp_path: Path) -> Iterator[Engine]:
+    """Preserva o nome histórico; prepara arquivo descartável pela CLI explícita."""
+    from mapscout.cli import main
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    criar_tabelas(engine)
-    yield engine
-    engine.dispose()
+    path = (tmp_path / "fixture.sqlite").resolve()
+    if main(["preparar-banco", "--arquivo", str(path)]) != 0:
+        pytest.fail("Preparação explícita da fixture falhou")
+    engine = criar_engine(f"sqlite:///{path.as_posix()}")
+    try:
+        yield engine
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture
@@ -97,7 +98,7 @@ def sessao(engine_memoria: Engine) -> Iterator[Session]:
 
 
 @pytest.fixture(autouse=True)
-def api_key_falsa(monkeypatch: pytest.MonkeyPatch) -> None:
+def api_key_falsa(monkeypatch: pytest.MonkeyPatch, engine_memoria: Engine) -> None:
     """Garante uma chave de API no ambiente sem tocar em .env."""
     monkeypatch.setenv("GOOGLE_MAPS_API_KEY", "chave-de-teste")
     monkeypatch.setenv("MAPSCOUT_SECRET_KEY", "chave-de-sessao-exclusiva-dos-testes")
@@ -106,3 +107,12 @@ def api_key_falsa(monkeypatch: pytest.MonkeyPatch) -> None:
     from mapscout.web.security import LoginLimiter
 
     monkeypatch.setattr(modulo_app, "login_limiter", LoginLimiter())
+    monkeypatch.setattr(modulo_app, "_engine", engine_memoria)
+
+    def negar_rede(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Rede externa proibida nas fixtures locais")
+
+    monkeypatch.setattr(socket, "create_connection", negar_rede)
+    monkeypatch.setattr(socket, "getaddrinfo", negar_rede)
+    monkeypatch.setattr(socket.socket, "connect", negar_rede)
+    monkeypatch.setattr(socket.socket, "bind", negar_rede)

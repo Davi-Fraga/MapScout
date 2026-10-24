@@ -97,7 +97,7 @@ test('TLS real: exportacao consentida e estado explicito das rotinas', async ({ 
   await page.goto('/app/configuracoes');
   await expect(page.getByRole('heading', { name: 'Configurações e automações', exact: true })).toBeVisible();
   const routine = page.getByRole('region', { name: /Verifica.*dados antigos/ });
-  if (process.env.MAPSCOUT_INFRA_SCHEDULER === 'off') {
+  if (process.env.MAPSCOUT_INFRA_SCHEDULER !== 'on') {
     await expect(routine.getByRole('button', { name: 'Executar agora' })).toBeDisabled();
     const state = await (await page.request.get('/api/v1/automacoes')).json();
     expect(state.scheduler_estado).toBe('parado');

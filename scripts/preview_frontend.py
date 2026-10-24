@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -20,11 +21,20 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="mapscout-preview-") as directory:
+    with (
+        tempfile.TemporaryDirectory(prefix="mapscout-preview-") as directory,
+        ExitStack() as resources,
+    ):
+        database = Path(directory).resolve() / "preview.db"
         os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-        os.environ["DATABASE_URL"] = f"sqlite:///{Path(directory) / 'preview.db'}"
+        os.environ["MAPSCOUT_SCHEDULER"] = "desativado"
+        os.environ["DATABASE_URL"] = f"sqlite:///{database.as_posix()}"
         os.environ["MAPSCOUT_SECRET_KEY"] = "chave-exclusiva-do-preview-isolado"
         os.environ["MAPSCOUT_USERS"] = "preview:preview-local"
+        from mapscout.cli import main as cli_main
+
+        if cli_main(["preparar-banco", "--arquivo", str(database)]) != 0:
+            raise RuntimeError("Preparação explícita do preview falhou.")
         from fastapi import Depends, Request
         from fastapi.responses import Response
         from sqlmodel import Session
@@ -39,6 +49,8 @@ def main() -> None:
         from mapscout.export import gerar_conteudo_qualificado
         from mapscout.web.app import _engine, app, obter_sessao
         from mapscout.web.security import LoginLimiter
+
+        resources.callback(_engine.dispose)
 
         class IsolarLoginTeste(BaseHTTPMiddleware):
             """Permite isolamento por teste somente neste servidor de loopback."""
@@ -58,6 +70,25 @@ def main() -> None:
         app.add_middleware(IsolarLoginTeste)
 
         dependencia = Depends(obter_sessao)
+
+        @app.post("/__preview__/contexto/{place_id}", include_in_schema=False)
+        def alterar_contexto_preview(
+            place_id: str, sessao: Session = dependencia
+        ) -> Response:
+            """Muda só fixtures conhecidas, sem depender de scheduler ou diagnóstico."""
+            if place_id not in {"preview-32", "preview-42"}:
+                return Response(status_code=404)
+            place = sessao.get(Place, place_id)
+            if place is None:
+                return Response(status_code=404)
+            place.enriquecido_em = agora_utc()
+            sessao.add(place)
+            sessao.commit()
+            from mapscout.tasks.manager import gerenciador_tarefas
+
+            gerenciador_tarefas.registrar_alteracoes({place_id})
+            return Response(status_code=204)
+
         from preview_catalog import registrar_catalogo_preview
 
         registrar_catalogo_preview(app, obter_sessao)

@@ -5,6 +5,7 @@ services:
     environment:
       DATABASE_URL: sqlite:////data/validation-mapscout.db
       MAPSCOUT_DEPLOYMENT_VALIDATION: "1"
+      MAPSCOUT_SCHEDULER: desativado
       MAPSCOUT_INTERFACE_PRINCIPAL: ${MAPSCOUT_INTERFACE_PRINCIPAL:-legado}
   proxy:
     container_name: mapscout-validation-proxy

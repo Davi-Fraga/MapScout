@@ -28,6 +28,7 @@ import importlib.abc
 import io
 import json
 import os
+import socket
 import sys
 from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
@@ -74,8 +75,16 @@ def audit(event, args):
             value = url2pathname(parsed.path)
         if Path(value).resolve() != allowed:
             deny("sqlite_destination")
+    elif event == "socket.bind":
+        sock, address = args
+        # urllib3 verifica suporte IPv6 com um bind efêmero exclusivamente local.
+        # Permite apenas essa sondagem; binds, conexões e envios restantes seguem
+        # bloqueados, e os subprocessos também rodam sem rota externa.
+        if sock.family == socket.AF_INET6 and address == ("::1", 0):
+            return
+        deny(event)
     elif event in {
-        "socket.connect", "socket.bind", "socket.sendto", "socket.getaddrinfo",
+        "socket.connect", "socket.sendto", "socket.getaddrinfo",
         "socket.gethostbyname", "socket.gethostbyaddr", "subprocess.Popen",
         "os.system", "os.fork", "os.posix_spawn", "sqlite3.load_extension",
     }:

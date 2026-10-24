@@ -13,10 +13,15 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      DATABASE_URL: sqlite:////data/mapscout.db
+      # Preparation is a separate operator command, never part of startup.
+      # See PREPARACAO_SQLITE.md; existing default is retained for prepared volumes.
+      DATABASE_URL: sqlite:///${MAPSCOUT_SQLITE_FILE:-/data/mapscout.db}
       PORT: "8000"
       FORWARDED_ALLOW_IPS: "172.30.71.2"
       PYTHON_DOTENV_DISABLED: "1"
+      # Explicit opt-in only in the authorized operational environment.
+      # Preserve empty/invalid values so application validation rejects them.
+      MAPSCOUT_SCHEDULER: ${MAPSCOUT_SCHEDULER-desativado}
       MAPSCOUT_TETO_CHAMADAS_DIA: "500"
       MAPSCOUT_RATE_LIMIT_RPS: "2"
       MAPSCOUT_SECRET_KEY: ${MAPSCOUT_SECRET_KEY:?Supply session key through environment}

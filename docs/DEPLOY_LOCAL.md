@@ -23,7 +23,9 @@ Na raiz do projeto, informe os caminhos reais privados do seu ambiente:
 
 O script recusa projeto/volumes/redes existentes e TLS preexistente. Cria
 certificado artificial de7dias para localhost, constroi as imagens com dependencias
-travadas e inicia somente o Compose local. Nao le `.env`: fornece explicitamente
+travadas, prepara explicitamente o SQLite novo pela CLI, executa o seed artificial
+e somente depois inicia o Compose local. Qualquer falha impede o startup.
+Nao le `.env`: fornece explicitamente
 `deploy/config.example` ao Compose. Nao usa o Compose operacional padrao.
 
 Abre-se **https://localhost:11443/app**. Credenciais exclusivamente artificiais:
@@ -40,10 +42,12 @@ automatizados confiam somente no certificado/SPKI gerado para essa instancia.
 - Uma instancia/backend UID/GID10001, um worker, sem reload e `lifespan=off`.
 - Banco exclusivo `/data/validation-mapscout.db`,31leads artificiais do seed
   existente; volumes novos por projeto para dados e backups.
-- Importar a aplicacao pode preparar/modificar o schema; `lifespan=off` **nao**
-  torna o banco read-only. Por isso nao montar banco pessoal.
+- Importar a aplicacao nao prepara nem conecta ao SQLite no modo normal.
+  Schema e preparado pela CLI antes do seed e do servidor; `lifespan=off` pula
+  a verificacao de startup e nao torna as rotas read-only. Nao montar banco pessoal.
 - Sem inicializacao de scheduler/monitor, com quota de coleta zero e chave
-  Google ficticia. Nao executar coleta ou enriquecimento de empresas reais.
+  Google ficticia. MAPSCOUT_SCHEDULER=desativado fixo neste ambiente.
+  Nao executar coleta ou enriquecimento de empresas reais.
 - Backend sem porta publicada, em rede internal; proxy em rede de ingresso
   separada, unica publicacao `127.0.0.1:11443`. Trust somente172.30.79.2.
 - Essa topologia e validacao geral artificial, **nao** certificacao do piloto
@@ -66,9 +70,10 @@ MAPSCOUT_INFRA_RESULTS=<diretorio privado de resultados exclusivo>
 node frontend/node_modules/@playwright/test/cli.js test --config frontend/playwright.infra.config.ts
 ```
 
-Nao usar `--insecure` ou desabilitar TLS global. O flag scheduler=off exige
-rotinas indisponiveis; a configuracao antiga de testes ainda pode exercitar
-rotinas registradas quando esse flag estiver ausente no seu ambiente aprovado.
+Nao usar `--insecure` ou desabilitar TLS global. MAPSCOUT_INFRA_SCHEDULER=off indica
+a expectativa do teste, nao configura o backend. A expectativa padrao tambem e
+off; somente o valor explicito on verifica um scheduler ja ativado em outro
+ambiente autorizado. Nao alterar este Compose artificial para satisfazer o teste.
 O teste de exportacao busca consentimento somente dentro do dialogo de exportacao,
 sem confundir a selecao de empresas da lista.
 
@@ -98,3 +103,8 @@ historicos do ROADMAP podem apontar para esses documentos privados nao distribui
 Push e deploy externo continuam bloqueados. `autoDeploy:false` no YAML nao
 comprova que o servico Render ja conectado deixou de atualizar; conferir o painel
 antes de qualquer publicacao. Oracle/capacidade gratuita nao foi alterada.
+
+O helper PowerShell ainda utiliza Get-NetTCPConnection do Windows. Nesta etapa
+somente sua ordem foi verificada estaticamente; nao foi executado no Fedora ou
+Windows. Para preparacao operacional separada, consultar
+[PREPARACAO_SQLITE.md](../deploy/PREPARACAO_SQLITE.md).

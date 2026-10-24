@@ -12,12 +12,13 @@ def main() -> None:
     if os.environ.get("MAPSCOUT_DEPLOYMENT_VALIDATION") != "1":
         raise RuntimeError("Use somente o override compose.validation.yaml")
     from mapscout.db.models import Place
+    from mapscout.db.readiness import validar_banco_preparado
     from mapscout.db.repo import upsert_place
-    from mapscout.db.session import abrir_sessao, criar_engine, preparar_banco
+    from mapscout.db.session import abrir_sessao, criar_engine
 
     engine = criar_engine()
     try:
-        preparar_banco(engine)
+        validar_banco_preparado(engine)
         with abrir_sessao(engine) as sessao:
             for index in range(30):
                 place_id = f"deployment-{index:02d}"

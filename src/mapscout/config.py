@@ -34,6 +34,14 @@ def interface_principal() -> Literal["legado", "react"]:
     return "react" if valor == "react" else "legado"
 
 
+def scheduler_ativado() -> bool:
+    """Exige opt-in exato para iniciar automações periódicas no lifespan normal."""
+    valor = os.environ.get("MAPSCOUT_SCHEDULER", "desativado")
+    if valor not in {"ativado", "desativado"}:
+        raise ValueError("MAPSCOUT_SCHEDULER deve ser ativado ou desativado.")
+    return valor == "ativado"
+
+
 def _float_do_ambiente(nome: str, padrao: float) -> float:
     """Lê um float de variável de ambiente, caindo no padrão se ausente ou inválido."""
     bruto = os.environ.get(nome)

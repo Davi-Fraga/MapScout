@@ -26,8 +26,9 @@ from mapscout.auth import (
     validar_token_sessao,
     verificar_credenciais,
 )
-from mapscout.config import interface_principal, modo_revisao
+from mapscout.config import interface_principal, modo_revisao, scheduler_ativado
 from mapscout.db.models import Place, StatusLead
+from mapscout.db.readiness import validar_banco_preparado
 from mapscout.db.repo import (
     adicionar_blocklist,
     adicionar_nota_lead,
@@ -35,7 +36,7 @@ from mapscout.db.repo import (
     listar_notas_lead,
     listar_zonas_varridas,
 )
-from mapscout.db.session import abrir_sessao, criar_engine, preparar_banco
+from mapscout.db.session import abrir_sessao, criar_engine
 from mapscout.export import (
     ConsentimentoError,
     formatar_link_whatsapp,
@@ -102,6 +103,7 @@ if modo_revisao() != MODO_REVISAO:
         "Modo de revisao deve ser definido no ambiente antes da importacao."
     )
 INTERFACE_PRINCIPAL = interface_principal()
+SCHEDULER_ATIVADO = scheduler_ativado()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
@@ -109,7 +111,6 @@ STATIC_DIR = BASE_DIR / "static"
 FRONTEND_DIR = BASE_DIR.parents[2] / "frontend" / "dist"
 
 _engine = criar_engine()
-preparar_banco(_engine)
 
 
 @asynccontextmanager
@@ -117,24 +118,34 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Gerencia ciclo de vida do servidor e do agendador APScheduler."""
     if MODO_REVISAO != "desativado":
         raise RuntimeError("Modo de revisao exige lifespan=off.")
+    validar_banco_preparado(_engine)
     from mapscout.db.opportunity_batches import reconciliar_restart
 
-    with abrir_sessao(_engine) as sessao:
-        reconciliar_restart(sessao, gerenciador_tarefas.processo_id)
-    iniciar_agendador(_engine)
-    yield
-    parar_agendador()
-    if (
-        gerenciador_tarefas.tipo == "avaliacao_local"
-        and gerenciador_tarefas.esta_ativa()
-    ):
-        import asyncio
+    inicio_agendador_tentado = False
+    try:
+        with abrir_sessao(_engine) as sessao:
+            reconciliar_restart(sessao, gerenciador_tarefas.processo_id)
+        if SCHEDULER_ATIVADO:
+            # A inicialização pode falhar depois de criar/iniciar a instância.
+            inicio_agendador_tentado = True
+            iniciar_agendador(_engine)
+        yield
+    finally:
+        try:
+            if inicio_agendador_tentado:
+                parar_agendador()
+        finally:
+            if (
+                gerenciador_tarefas.tipo == "avaliacao_local"
+                and gerenciador_tarefas.esta_ativa()
+            ):
+                import asyncio
 
-        tarefa = gerenciador_tarefas._tarefa_async
-        assert tarefa is not None
-        tarefa.cancel()
-        with suppress(asyncio.CancelledError):
-            await tarefa
+                tarefa = gerenciador_tarefas._tarefa_async
+                assert tarefa is not None
+                tarefa.cancel()
+                with suppress(asyncio.CancelledError):
+                    await tarefa
 
 
 class AuthMiddleware(BaseHTTPMiddleware):

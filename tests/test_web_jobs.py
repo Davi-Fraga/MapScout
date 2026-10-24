@@ -75,10 +75,18 @@ def test_cancelar_job_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "job-status-banner" in response.text
 
 
-def test_disparar_automacao_endpoint(engine_memoria: Engine) -> None:
+def test_disparar_automacao_endpoint(
+    engine_memoria: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verifica execução manual de rotina de conformidade."""
+    from mapscout.config import scheduler_ativado
     from mapscout.tasks.scheduler import consultar_automacoes
 
+    # O cenário valida o endpoint no modo operacional artificial. A fixture
+    # global mantém o scheduler desativado para os demais testes.
+    monkeypatch.setenv("MAPSCOUT_SCHEDULER", "ativado")
+    monkeypatch.setattr("mapscout.web.app.SCHEDULER_ATIVADO", scheduler_ativado())
+    monkeypatch.setattr("mapscout.tasks.scheduler._agendador", None)
     with TestClient(app, headers={"Origin": "http://testserver"}) as cli:
         cli.cookies.set(COOKIE_NAME, gerar_token_sessao("admin"))
         response = cli.post(

@@ -8,6 +8,14 @@ O legado continua em `/`, o build novo em `/app` e a API em `/api/v1`.
 
 Na raiz, preparar Python 3.12 com `uv sync` e executar:
 
+Antes do servidor, escolher um SQLite descartavel absoluto e prepara-lo
+explicitamente com `mapscout preparar-banco --arquivo <caminho-absoluto>`.
+Definir DATABASE_URL para o mesmo destino e PYTHON_DOTENV_DISABLED=1 no ambiente.
+Importar FastAPI nao cria schema; startup recusa banco ausente/incompativel.
+Ver [procedimento Linux/Windows e container](../deploy/PREPARACAO_SQLITE.md).
+MAPSCOUT_SCHEDULER e desativado por padrao; desenvolvimento e preview nao devem
+ativar rotinas. Opt-in operacional separado exige o valor exato ativado.
+
 ```powershell
 uv run python -m uvicorn mapscout.web.app:app --host 127.0.0.1 --port 8000
 ```

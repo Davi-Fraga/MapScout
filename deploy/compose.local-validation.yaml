@@ -16,6 +16,7 @@ services:
       MAPSCOUT_DEPLOYMENT_VALIDATION: "1"
       MAPSCOUT_INTERFACE_PRINCIPAL: ${MAPSCOUT_INTERFACE_PRINCIPAL:-react}
       MAPSCOUT_MODO_REVISAO: desativado
+      MAPSCOUT_SCHEDULER: desativado
       MAPSCOUT_SECRET_KEY: artificial-local-key-never-for-production
       MAPSCOUT_USERS: validation:validation-only
       GOOGLE_MAPS_API_KEY: artificial-disabled

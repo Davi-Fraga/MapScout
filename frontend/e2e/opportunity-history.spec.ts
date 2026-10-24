@@ -91,12 +91,9 @@ test('qualificacao/resultados: commit perdido, refresh, recibo, correcao, anulac
   await tracking.getByRole('button', { name: 'Próxima página de revisoes' }).click();
   await expect(tracking.getByText('Página 2 de 2', { exact: true })).toBeVisible();
   await expect(tracking.getByText('Página 1 de 1', { exact: true })).toBeVisible();
-  // Existing scheduler, controlled enrichment mock: no new diagnostic or network.
-  const automations = await (await page.request.get('/api/v1/automacoes')).json();
-  const monitor = await page.request.post('/api/v1/automacoes/rechecar_sites_caidos/executar', {
-    headers: { Origin: origin }, data: { confirmar: true, processo_id: automations.processo_id },
-  });
-  expect(monitor.status()).toBe(200);
+  // Explicit artificial fixture mutation; preview never enables the scheduler.
+  const changed = await page.request.post(`/__preview__/contexto/${leadId}`, { headers: { Origin: origin } });
+  expect(changed.status()).toBe(204);
   await expect(tracking.getByText('Sem decisão humana atual', { exact: true })).toBeVisible({ timeout: 15_000 });
   await section.getByRole('button', { name: 'Reavaliar dados registrados' }).click();
   const fresh = section.locator('.opportunity-tracking').first();

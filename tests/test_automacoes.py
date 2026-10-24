@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 
 import mapscout.tasks.scheduler as scheduler
 from mapscout.auth import COOKIE_NAME, gerar_token_sessao
+from mapscout.config import scheduler_ativado
 from mapscout.db.models import Place, agora_utc
 from mapscout.tasks.manager import TaskManager
 from mapscout.web.app import app, obter_sessao
@@ -43,6 +44,9 @@ def cliente(
             yield aberta
 
     monkeypatch.setattr("mapscout.web.app._engine", engine_memoria)
+    # Opt-in apenas para testar o contrato ativo, com SQLite artificial e mocks.
+    monkeypatch.setenv("MAPSCOUT_SCHEDULER", "ativado")
+    monkeypatch.setattr("mapscout.web.app.SCHEDULER_ATIVADO", scheduler_ativado())
     monkeypatch.setattr(scheduler, "_agendador", None)
     app.dependency_overrides[obter_sessao] = sessao
     app.dependency_overrides[obter_gerenciador] = lambda: manager

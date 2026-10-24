@@ -11,10 +11,10 @@ from starlette.types import ASGIApp
 from tests.test_opportunity_history import request, setup_lead
 
 from mapscout.auth import COOKIE_NAME, gerar_token_sessao
+from mapscout.cli import main
 from mapscout.config import ModoRevisao, modo_revisao
 from mapscout.db.models import OpportunityHumanReview
 from mapscout.db.opportunity_history import consultar_acompanhamento
-from mapscout.db.session import criar_engine, preparar_banco
 from mapscout.web.app import FRONTEND_DIR, app, obter_sessao
 from mapscout.web.pilot_policy import (
     AUTH_ROUTES,
@@ -230,9 +230,7 @@ def test_unknown_mode_and_private_database(
     with pytest.raises(ValueError):
         modo_revisao()
     path = tmp_path / "piloto-artificial.db"
-    engine = criar_engine(f"sqlite:///{path.as_posix()}")
-    preparar_banco(engine)
-    engine.dispose()
+    assert main(["preparar-banco", "--arquivo", str(path.resolve())]) == 0
     path.chmod(0o600)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path.as_posix()}")
@@ -263,9 +261,7 @@ def test_preflight_refuses_without_writing(
 ) -> None:
     """Schema/referencias/trabalho residual recusados preservam os bytes originais."""
     path = tmp_path / "piloto-preflight.db"
-    engine = criar_engine(f"sqlite:///{path.as_posix()}")
-    preparar_banco(engine)
-    engine.dispose()
+    assert main(["preparar-banco", "--arquivo", str(path.resolve())]) == 0
     path.chmod(0o600)
     tmp_path.chmod(0o700)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path.as_posix()}")

@@ -44,10 +44,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Invalid Compose configuration.' }
 Write-Output 'Building the current worktree with locked dependencies; no host installs.'
 & docker compose @files build --progress plain *> (Join-Path $run 'build.log')
 if ($LASTEXITCODE -ne 0) { throw 'Build failed; inspect the private build log.' }
+& docker compose @files run --rm --no-deps backend python -m mapscout.cli preparar-banco --arquivo /data/validation-mapscout.db
+if ($LASTEXITCODE -ne 0) { throw 'Explicit SQLite preparation failed; do not start backend.' }
+& docker compose @files run --rm --no-deps backend python /app/scripts/seed_deployment_validation.py
+if ($LASTEXITCODE -ne 0) { throw 'Artificial seed failed; do not start backend.' }
 & docker compose @files up -d --wait --wait-timeout 180 *> (Join-Path $run 'startup.log')
 if ($LASTEXITCODE -ne 0) { throw 'Startup failed; preserve this project for inspection.' }
-& docker compose @files exec -T backend python /app/scripts/seed_deployment_validation.py
-if ($LASTEXITCODE -ne 0) { throw 'Artificial seed failed.' }
 & docker compose @files ps
 if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect this project.' }
 Write-Output "Artificial local URL: https://localhost:11443/app"
