@@ -11,11 +11,13 @@ from collections.abc import Sequence
 from types import FrameType
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from mapscout.collect.grid import gerar_grid
 from mapscout.collect.jobs import EstadoJob
 from mapscout.collect.runner import ResultadoVarredura, varrer
 from mapscout.config import PASSO_PADRAO_M, teto_chamadas_dia
+from mapscout.db.preparation import preparar_sqlite_explicito
 from mapscout.db.repo import (
     contar_api_calls,
     contar_places,
@@ -44,6 +46,20 @@ def montar_parser() -> argparse.ArgumentParser:
     """Monta o parser de argumentos da CLI."""
     parser = argparse.ArgumentParser(prog="mapscout", description="Prospecção B2B.")
     subcomandos = parser.add_subparsers(dest="comando", required=True)
+
+    preparar = subcomandos.add_parser(
+        "preparar-banco", help="Prepara explicitamente um SQLite local e offline."
+    )
+    preparar.add_argument(
+        "--arquivo", required=True, help="Caminho absoluto; diretório deve existir."
+    )
+    preparar.add_argument(
+        "--atualizar-existente", action="store_true", help="Autoriza atualizar SQLite."
+    )
+    preparar.add_argument(
+        "--confirmar-arquivo",
+        help="Para atualização: repita exatamente o caminho canônico do arquivo.",
+    )
 
     coletar = subcomandos.add_parser("coletar", help="Coleta empresas na Places API.")
     coletar.add_argument("--categoria", required=True, help="Ex.: dentista")
@@ -328,6 +344,34 @@ def executar_exportacao(
 def main(argv: Sequence[str] | None = None) -> int:
     """Ponto de entrada da CLI."""
     args = montar_parser().parse_args(argv)
+    if args.comando == "preparar-banco":
+        try:
+            destino = preparar_sqlite_explicito(
+                args.arquivo,
+                atualizar_existente=args.atualizar_existente,
+                confirmar_arquivo=args.confirmar_arquivo,
+            )
+        except ValueError as erro:
+            print(f"erro: {erro}", file=sys.stderr)
+            return 2
+        except FileExistsError:
+            print(
+                "erro: Destino já existe. Atualização exige --atualizar-existente "
+                "e --confirmar-arquivo; nenhuma atualização foi autorizada.",
+                file=sys.stderr,
+            )
+            return 2
+        except (OSError, SQLAlchemyError) as erro:
+            print(
+                f"erro: Preparação SQLite falhou ({type(erro).__name__}). "
+                "O arquivo pode estar parcialmente preparado; "
+                "nenhum arquivo foi removido.",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"SQLite preparado: {destino}")
+        return 0
+
     if args.comando == "relatorio":
         executar_relatorio(categoria=args.categoria, exemplos=args.exemplos)
         return 0
@@ -377,3 +421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 3
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
