@@ -148,6 +148,13 @@ preparação não muda main e não autoriza alterar o serviço antes dos gates.
 Commit/push restritos à branch de preparação, após checks finais/revisão.
 Auto-Deploy continua Off; versionamento não autoriza publicação sem os gates.
 
+Commit de código e relatórios `fb0767c135f88e79ea8ed88d756cde23ecb7ae7b`,
+publicado e confirmado por leitura da referência remota exclusivamente em
+`codex/preparacao-deploy`. Nenhum merge em main, force-push ou deploy executado.
+As suítes finais correspondem ao código desse commit; a anotação posterior de
+encerramento é somente documental. Permanecem documentos históricos locais
+não selecionados para publicação; não foram removidos nem incluídos em massa.
+
 Antes da publicação foi identificada a branch remota três commits à frente da
 base local: preparo SQLite explícito, startup/scheduler/lifecycle e documentos.
 O diff local de64 arquivos foi preservado com patch, hashes e snapshot Git

@@ -43,6 +43,9 @@ Mypy150 arquivos, Pytest1394 aprovados/4 skips, ESLint/TypeScript/types,
 Vitest268 e build;184 E2E desktop/mobile nos dois bancos e entradas. Build
 Docker real UID10001 e guard fail-closed comprovados, sem ensaio de rede novo.
 Timeout Vitest inicial preservado; repetição serial e padrão completas verdes.
+Código integrado publicado em codex/preparacao-deploy, commit fb0767c;
+push confirmado no remoto, sem force-push ou merge em main. Documentação e
+evidências históricas privadas não selecionadas permanecem preservadas localmente.
 Proxy de ingresso do Render sem CIDRs
 comprovados; alternativa de origem fixa/limite global aguarda decisão explícita.
 Backup novo bloqueado por timeout TCP5432 em Windows e Docker; projeto aparece
