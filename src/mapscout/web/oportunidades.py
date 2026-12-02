@@ -1,6 +1,8 @@
 """REST explicito de oportunidades, protegido pela politica compartilhada do app."""
 
+import asyncio
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from typing import Literal
 from uuid import UUID
 
@@ -46,7 +48,7 @@ from mapscout.opportunities.qualification import (
     TrackingResponse,
 )
 from mapscout.opportunities.schemas import AssessmentResponse
-from mapscout.tasks.manager import gerenciador_tarefas
+from mapscout.tasks.manager import _concluir_preparacao, gerenciador_tarefas
 from mapscout.web.queries import filtrar_leads
 from mapscout.web.schemas import BloqueioRequest, ErroResponse
 
@@ -140,39 +142,65 @@ def criar_router_oportunidades(provedor: Callable[[], Iterator[Session]]) -> API
     ) -> BatchResponse:
         """Admite intencao idempotente e agenda no manager unico do processo."""
         autor = request.state.usuario
-        try:
-            consultar_lote(sessao, dados.request_id, autor)
-        except HTTPException as exc:
-            if exc.status_code != 404:
-                raise
-            existe = False
-        else:
-            existe = True
-        sessao.rollback()
+        engine = sessao.get_bind()
+        assert isinstance(engine, Engine)
         manager = gerenciador_tarefas
-        if not existe and manager.ocupado():
-            raise HTTPException(409, "Operacao incompatível em andamento.")
-        if not existe:
+        if manager.admissao_lote is not None:
+            with suppress(Exception):
+                await asyncio.shield(manager.admissao_lote)
+        permitir_novo = not manager.ocupado()
+        if permitir_novo:
             manager.reserva_admissao = True
-        batch_id = None
+
+        def preparar() -> tuple[int, bool]:
+            with Session(engine) as trabalho:
+                try:
+                    consultar_lote(trabalho, dados.request_id, autor)
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        raise
+                    if not permitir_novo:
+                        raise HTTPException(
+                            409, "Operacao incompatível em andamento."
+                        ) from None
+                trabalho.rollback()
+                return admitir(trabalho, dados, autor, manager.processo_id)
+
+        def resposta() -> BatchResponse:
+            with Session(engine) as trabalho:
+                return consultar_lote(trabalho, dados.request_id, autor)
+
+        preparacao = asyncio.create_task(asyncio.to_thread(preparar))
+        if permitir_novo:
+            manager.admissao_lote = preparacao
+        batch_id: int | None = None
         novo = False
         try:
-            batch_id, novo = admitir(sessao, dados, autor, manager.processo_id)
+            preparado = await _concluir_preparacao(preparacao)
+            (batch_id, novo), cancelada = preparado
             if novo:
-                engine = sessao.get_bind()
-                assert isinstance(engine, Engine)
                 manager.iniciar_avaliacao_local(batch_id, autor, engine)
             else:
                 response.status_code = 200
+            if cancelada:
+                raise asyncio.CancelledError
         except Exception:
             if novo and batch_id is not None:
-                sessao.rollback()
-                finalizar(sessao, batch_id, interrompido=True)
+
+                def interromper() -> None:
+                    with Session(engine) as trabalho:
+                        finalizar(trabalho, batch_id, interrompido=True)
+
+                await _concluir_preparacao(
+                    asyncio.create_task(asyncio.to_thread(interromper))
+                )
             raise
         finally:
-            if not existe:
+            if permitir_novo:
                 manager.reserva_admissao = False
-        return consultar_lote(sessao, dados.request_id, autor)
+                if manager.admissao_lote is preparacao:
+                    manager.admissao_lote = None
+        return await asyncio.to_thread(resposta)
 
     @router.get("/oportunidades", response_model=DiscoveryResponse)
     def descoberta(

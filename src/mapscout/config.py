@@ -35,11 +35,29 @@ def interface_principal() -> Literal["legado", "react"]:
 
 
 def scheduler_ativado() -> bool:
-    """Exige opt-in exato para iniciar automações periódicas no lifespan normal."""
-    valor = os.environ.get("MAPSCOUT_SCHEDULER", "desativado")
-    if valor not in {"ativado", "desativado"}:
+    """Resolve opt-in estrito e alias legado, recusando qualquer divergencia."""
+    valor = os.environ.get("MAPSCOUT_SCHEDULER")
+    legado = os.environ.get("MAPSCOUT_AUTOMACOES_AUTOMATICAS")
+    if valor is not None and valor not in {"ativado", "desativado"}:
         raise ValueError("MAPSCOUT_SCHEDULER deve ser ativado ou desativado.")
-    return valor == "ativado"
+    if legado is not None and legado not in {"habilitadas", "desabilitadas"}:
+        raise ValueError(
+            "MAPSCOUT_AUTOMACOES_AUTOMATICAS deve ser habilitadas ou desabilitadas."
+        )
+    if (
+        valor is not None
+        and legado is not None
+        and (valor == "ativado") != (legado == "habilitadas")
+    ):
+        raise ValueError(
+            "MAPSCOUT_SCHEDULER e MAPSCOUT_AUTOMACOES_AUTOMATICAS conflitantes."
+        )
+    return valor == "ativado" if valor is not None else legado == "habilitadas"
+
+
+def automacoes_automaticas() -> Literal["habilitadas", "desabilitadas"]:
+    """Alias de compatibilidade da autoridade canonica do scheduler."""
+    return "habilitadas" if scheduler_ativado() else "desabilitadas"
 
 
 def _float_do_ambiente(nome: str, padrao: float) -> float:

@@ -2,6 +2,7 @@
 
 import json
 import math
+from datetime import datetime
 
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -326,10 +327,17 @@ def consultar_qualidade(sessao: Session, id: int) -> OpportunityQuality:
         version=RULES_VERSION, human_version=HUMAN_RULES_VERSION, quality_id=id
     )
     sql = BASE.replace("WHERE (:tipo", "WHERE o.id=:quality_id AND (:tipo", 1)
+    events = EVENTS
+    if sessao.get_bind().dialect.name == "postgresql":
+        from mapscout.db.postgres_discovery import EVENTS as PG_EVENTS
+        from mapscout.db.postgres_discovery import prepare_projection
+
+        sql = prepare_projection(sessao, sql, params)
+        events = PG_EVENTS
     row = (
         sessao.execute(
             text(
-                sql + f"SELECT q.*,{EVENTS} eventos,a.snapshot_json FROM quality q "
+                sql + f"SELECT q.*,{events} eventos,a.snapshot_json FROM quality q "
                 "JOIN opportunity_assessments a ON a.id=q.assessment_id"
             ),
             params,
@@ -355,17 +363,27 @@ def consultar_descoberta(
         if filtros.ordenacao == "nome_asc"
         else "criado_em DESC,id DESC"
     )
+    base, events = BASE, EVENTS
+    page_number = "MIN(:pagina,MAX(1,(total+:limite-1)/:limite))"
+    if sessao.get_bind().dialect.name == "postgresql":
+        from mapscout.db.postgres_discovery import EVENTS as PG_EVENTS
+        from mapscout.db.postgres_discovery import ascii_lower, prepare_projection
+
+        base = prepare_projection(sessao, base, params)
+        events = PG_EVENTS
+        page_number = "LEAST(:pagina,GREATEST(1,(total+:limite-1)/:limite))"
+        order = ascii_lower(order)
     # One SQLite statement keeps counts/page consistent under concurrent writes.
     rows = list(
         sessao.execute(
             text(
-                BASE
+                base
                 + f"""
     , totals AS (SELECT COUNT(*) total,COUNT(DISTINCT place_id) distintos
                  FROM filtered),
     page AS MATERIALIZED (SELECT * FROM filtered ORDER BY {order} LIMIT :limite OFFSET
-      (SELECT (MIN(:pagina,MAX(1,(total+:limite-1)/:limite))-1)*:limite FROM totals))
-    SELECT q.*,{EVENTS} eventos,original.snapshot_json,totals.total,totals.distintos
+      (SELECT ({page_number}-1)*:limite FROM totals))
+    SELECT q.*,{events} eventos,original.snapshot_json,totals.total,totals.distintos
     FROM totals LEFT JOIN page q ON 1=1
     LEFT JOIN opportunity_assessments original ON original.id=q.assessment_id
     ORDER BY {order}
@@ -418,7 +436,9 @@ def consultar_descoberta(
                     "nome": row["nome"],
                     "cidade": row["cidade"],
                     "assessment_id": row["assessment_id"],
-                    "criado_em": row["criado_em"],
+                    "criado_em": row["criado_em"].strftime("%Y-%m-%d %H:%M:%S.%f")
+                    if isinstance(row["criado_em"], datetime)
+                    else row["criado_em"],
                     "rules_version": row["rules_version"],
                     "origem": row["origem"],
                     "estado": estado,

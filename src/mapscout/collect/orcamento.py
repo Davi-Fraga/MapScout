@@ -1,5 +1,6 @@
 """Protecao por tentativa HTTP usando a auditoria e quota ja existentes."""
 
+import asyncio
 from threading import Lock
 from time import monotonic
 
@@ -46,3 +47,40 @@ class OrcamentoPlaces:
     def concluir(self, identificador: int, registro: RegistroChamada) -> None:
         """Finaliza auditoria em transacao independente dos resultados da celula."""
         concluir_api_call(self.engine, identificador, registro)
+
+    async def reservar_async(self, field_mask: str) -> int:
+        """Aguarda a reserva fora do loop, inclusive durante cancelamento."""
+        reserva = asyncio.create_task(
+            asyncio.to_thread(reservar_api_call, self.engine, self.teto, field_mask)
+        )
+        try:
+            identificador = await asyncio.shield(reserva)
+        except asyncio.CancelledError:
+            while not reserva.done():
+                try:
+                    await asyncio.shield(reserva)
+                except asyncio.CancelledError:
+                    continue
+            reserva.result()
+            self.chamadas += 1
+            raise
+        self.chamadas += 1
+        return identificador
+
+    async def concluir_async(
+        self, identificador: int, registro: RegistroChamada
+    ) -> None:
+        """Nao libera a operacao antes do commit da auditoria em andamento."""
+        escrita = asyncio.create_task(
+            asyncio.to_thread(self.concluir, identificador, registro)
+        )
+        try:
+            await asyncio.shield(escrita)
+        except asyncio.CancelledError:
+            while not escrita.done():
+                try:
+                    await asyncio.shield(escrita)
+                except asyncio.CancelledError:
+                    continue
+            escrita.result()
+            raise

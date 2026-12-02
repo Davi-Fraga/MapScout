@@ -308,8 +308,8 @@ async def test_concorrencia_nos_dois_sentidos_e_cancelamento(
     )
     task = asyncio.create_task(coroutine)
     await started.wait()
-    assert not manager.iniciar_enriquecimento(engine=engine_memoria)
-    assert not manager.iniciar_varredura(
+    assert not await manager.iniciar_enriquecimento(engine=engine_memoria)
+    assert not await manager.iniciar_varredura(
         categoria="Teste",
         cidade="Campinas",
         lat=-22.9,
@@ -394,7 +394,7 @@ async def test_operacao_ativa_bloqueia_rotinas_e_falha_libera(
         raise RuntimeError("Falha controlada sem rede")
 
     monkeypatch.setattr("mapscout.tasks.manager.enriquecer_lote", falhar)
-    assert manager.iniciar_enriquecimento(engine=engine_memoria)
+    assert await manager.iniciar_enriquecimento(engine=engine_memoria)
     await started.wait()
     for id in ("conformidade_google", "rechecar_sites_caidos"):
         resultado = await scheduler.executar_rotina_manual(id, engine_memoria)

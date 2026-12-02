@@ -53,11 +53,24 @@ def cobertura(sessao: Session, ids: list[str]) -> CoverageResponse:
         )
         .subquery()
     )
-    registros = list(
-        sessao.exec(
-            select(OpportunityAssessment)
-            .join(ranking, col(OpportunityAssessment.id) == ranking.c.id)
-            .where(ranking.c.posicao == 1)
+    registros = (
+        list(
+            sessao.exec(
+                select(OpportunityAssessment)
+                .join(ranking, col(OpportunityAssessment.id) == ranking.c.id)
+                .where(ranking.c.posicao == 1)
+            )
+        )
+        if sessao.get_bind().dialect.name == "sqlite"
+        else list(
+            sessao.exec(
+                select(OpportunityAssessment)
+                .where(
+                    col(OpportunityAssessment.place_id).in_(ids),
+                    col(OpportunityAssessment.evidence_revision_id).is_(None),
+                )
+                .order_by(col(OpportunityAssessment.id).desc())
+            )
         )
     )
     historico: dict[str, list[OpportunityAssessment]] = {}

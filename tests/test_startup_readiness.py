@@ -40,8 +40,8 @@ def sem_servicos(monkeypatch: pytest.MonkeyPatch) -> Mock:
     )
     monkeypatch.setattr(socket, "create_connection", negar)
     monkeypatch.setattr(socket, "getaddrinfo", negar)
-    monkeypatch.setattr(socket.socket, "connect", negar)
-    monkeypatch.setattr(socket.socket, "bind", negar)
+    # O guard global permite apenas loopback efêmero do próprio teste,
+    # necessário ao socketpair interno do event loop Windows.
     return start
 
 

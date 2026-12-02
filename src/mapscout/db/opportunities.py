@@ -5,7 +5,6 @@ from contextlib import contextmanager
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import text
 from sqlmodel import Session, col, select
 
 from mapscout.ai.opportunities import (
@@ -16,6 +15,7 @@ from mapscout.ai.opportunities import (
 from mapscout.ai.schemas import AbordagemLead
 from mapscout.db.models import LeadOpportunity, OpportunityAssessment, Place, agora_utc
 from mapscout.db.repo import esta_bloqueado
+from mapscout.db.transactions import reservar_escrita
 from mapscout.opportunities.destinations import descrever_oportunidade
 from mapscout.opportunities.rules import avaliar_conjunto, fingerprint
 from mapscout.opportunities.schemas import (
@@ -31,7 +31,7 @@ from mapscout.opportunities.schemas import (
 def _escrita(sessao: Session) -> Iterator[None]:
     # Acquire SQLite's writer reservation before reading inputs or unique keys.
     try:
-        sessao.execute(text("BEGIN IMMEDIATE"))
+        reservar_escrita(sessao)
         yield
         sessao.commit()
     except BaseException:

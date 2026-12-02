@@ -80,6 +80,10 @@ test('TLS real: exportacao consentida e estado explicito das rotinas', async ({ 
   await page.getByLabel('Senha').fill('validation-only');
   await page.getByRole('button', { name: 'Entrar', exact: true }).click();
   await expect(page.locator('tbody tr')).toHaveCount(1);
+  const preview = await page.request.get('/api/v1/exportacoes/previa?cidade=Campinas');
+  expect(preview.ok()).toBe(true);
+  const counts = await preview.json() as { elegiveis: number; bloqueados: number };
+  expect(counts.elegiveis).toBeGreaterThan(1);
   await page.getByRole('button', { name: 'Exportar resultados' }).click();
   await expect(page.getByRole('dialog', { name: 'Exportar leads' })).toBeVisible();
   await expect(page.getByText('Elegíveis', { exact: true })).toBeVisible();
@@ -90,7 +94,9 @@ test('TLS real: exportacao consentida e estado explicito das rotinas', async ({ 
   await page.getByRole('button', { name: 'Baixar arquivo' }).click();
   const download = await downloaded;
   const rows = JSON.parse(await readFile((await download.path())!, 'utf8')) as unknown[];
-  expect(rows).toHaveLength(31);
+  expect(rows).toHaveLength(counts.elegiveis);
+  expect(JSON.stringify(rows)).not.toContain('ótimas referências');
+  expect(JSON.stringify(rows)).not.toContain('ainda não têm um site');
   await page.getByRole('button', { name: 'Fechar exportação' }).click();
   await page.goto('/app/operacoes');
   await expect(page.getByRole('heading', { name: 'Operacoes', exact: true })).toBeVisible();

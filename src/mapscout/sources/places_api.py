@@ -39,11 +39,13 @@ class ControleChamada(Protocol):
         """Respeita o intervalo entre tentativas."""
         ...
 
-    def reservar(self, field_mask: str) -> int:
+    async def reservar_async(self, field_mask: str) -> int:
         """Reserva atomicamente uma tentativa antes de enviar HTTP."""
         ...
 
-    def concluir(self, identificador: int, registro: RegistroChamada) -> None:
+    async def concluir_async(
+        self, identificador: int, registro: RegistroChamada
+    ) -> None:
         """Completa o registro reservado sem contar a tentativa duas vezes."""
         ...
 
@@ -190,7 +192,7 @@ async def _postar_com_retry(
         identificador = None
         if controle is not None:
             await controle.aguardar()
-            identificador = controle.reservar(field_mask)
+            identificador = await controle.reservar_async(field_mask)
         instante = datetime.now(UTC)
         try:
             resposta = await cliente.post(ENDPOINT, json=corpo, headers=cabecalhos)
@@ -198,7 +200,7 @@ async def _postar_com_retry(
             registro = RegistroChamada(ENDPOINT, instante, 0, field_mask, -1)
             chamadas.append(registro)
             if controle is not None and identificador is not None:
-                controle.concluir(identificador, registro)
+                await controle.concluir_async(identificador, registro)
             raise
         dados = _corpo_json(resposta)
         places = dados.get("places")
@@ -212,7 +214,7 @@ async def _postar_com_retry(
             )
         )
         if controle is not None and identificador is not None:
-            controle.concluir(identificador, chamadas[-1])
+            await controle.concluir_async(identificador, chamadas[-1])
         if resposta.status_code in STATUS_RETENTAVEIS and tentativa < MAX_TENTATIVAS:
             await dormir(BACKOFF_BASE_S * 2 ** (tentativa - 1))
             continue

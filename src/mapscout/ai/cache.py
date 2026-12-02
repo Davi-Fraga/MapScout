@@ -17,7 +17,7 @@ from mapscout.db.models import AiCache, Place
 def calcular_hash_place(place: Place) -> str:
     """Calcula o hash SHA-256 dos campos de entrada do lead."""
     dados = {
-        "versao": 2,
+        "versao": 3,
         "entrada": {
             campo: getattr(place, campo)
             for campo in (

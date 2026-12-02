@@ -6,14 +6,57 @@ import copy
 import json
 import os
 import tempfile
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 import respx
 import uvicorn
+
+
+@contextmanager
+def banco_preview(directory: Path) -> Iterator[str]:
+    """Isola SQLite temporario ou schema PostgreSQL artificial de loopback."""
+    url = os.environ.get("MAPSCOUT_PREVIEW_POSTGRES_URL")
+    if not url:
+        from mapscout.cli import main as cli_main
+
+        database = (directory / "preview.db").resolve()
+        if cli_main(["preparar-banco", "--arquivo", str(database)]) != 0:
+            raise RuntimeError("Preparação explícita do preview falhou.")
+        yield f"sqlite:///{database.as_posix()}"
+        return
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+
+    from mapscout.db.session import criar_engine, preparar_postgres_novo
+
+    parsed = make_url(url)
+    if (
+        parsed.get_backend_name() != "postgresql"
+        or parsed.host != "127.0.0.1"
+        or parsed.port != 15437
+        or bool(parsed.query)
+        or any(name.upper().startswith("PG") for name in os.environ)
+        or not (parsed.database or "").startswith("mapscout_")
+    ):
+        raise RuntimeError("Preview PostgreSQL exige fixture exclusiva em loopback.")
+    schema = "preview_" + uuid4().hex
+    os.environ["MAPSCOUT_POSTGRES_SCHEMA"] = schema
+    os.environ["MAPSCOUT_POSTGRES_REVIEW_DATABASE"] = parsed.database or ""
+    os.environ["MAPSCOUT_POSTGRES_ALLOW_SCHEMA_INIT"] = "1"
+    engine = criar_engine(url)
+    preparar_postgres_novo(engine)
+    del os.environ["MAPSCOUT_POSTGRES_ALLOW_SCHEMA_INIT"]
+    try:
+        yield url
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
 
 
 def main() -> None:
@@ -21,20 +64,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    os.environ["MAPSCOUT_SCHEDULER"] = "desativado"
     with (
         tempfile.TemporaryDirectory(prefix="mapscout-preview-") as directory,
+        banco_preview(Path(directory)) as database_url,
         ExitStack() as resources,
     ):
-        database = Path(directory).resolve() / "preview.db"
-        os.environ["PYTHON_DOTENV_DISABLED"] = "1"
-        os.environ["MAPSCOUT_SCHEDULER"] = "desativado"
-        os.environ["DATABASE_URL"] = f"sqlite:///{database.as_posix()}"
+        os.environ["DATABASE_URL"] = database_url
         os.environ["MAPSCOUT_SECRET_KEY"] = "chave-exclusiva-do-preview-isolado"
         os.environ["MAPSCOUT_USERS"] = "preview:preview-local"
-        from mapscout.cli import main as cli_main
-
-        if cli_main(["preparar-banco", "--arquivo", str(database)]) != 0:
-            raise RuntimeError("Preparação explícita do preview falhou.")
         from fastapi import Depends, Request
         from fastapi.responses import Response
         from sqlmodel import Session

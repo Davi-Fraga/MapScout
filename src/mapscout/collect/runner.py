@@ -23,7 +23,12 @@ from mapscout.db.repo import (
     upsert_place,
 )
 from mapscout.db.session import abrir_sessao
-from mapscout.sources.places_api import Dormir, QuotaAtingidaError, buscar_texto
+from mapscout.sources.places_api import (
+    Dormir,
+    PlaceResposta,
+    QuotaAtingidaError,
+    buscar_texto,
+)
 
 
 @dataclass
@@ -45,6 +50,59 @@ class ResultadoVarredura:
 def _nunca_parar() -> bool:
     """Predicado padrão de interrupção: nunca pede para parar."""
     return False
+
+
+def _consultar_celula(
+    engine: Engine, celula: Celula, categoria: str, teto: int
+) -> tuple[tuple[bool, int] | None, bool]:
+    with abrir_sessao(engine) as sessao:
+        registro = obter_celula(sessao, celula.id, categoria)
+        if registro is not None:
+            return (registro.saturada, registro.nivel), False
+        return None, chamadas_hoje(sessao) >= teto
+
+
+def _persistir_celula(
+    engine: Engine,
+    celula: Celula,
+    categoria: str,
+    cidade: str,
+    job_id: int | None,
+    places: list[PlaceResposta],
+    saturada: bool,
+) -> tuple[int, set[str]]:
+    # Uma transacao por celula, incluindo materializacao antes de fechar.
+    with abrir_sessao(engine) as sessao:
+        novos = 0
+        afetados = set()
+        for resposta in places:
+            afetados.add(resposta.id)
+            if upsert_place(sessao, place_de_resposta(resposta, cidade)):
+                novos += 1
+        registrar_celula(
+            sessao,
+            celula_id=celula.id,
+            categoria=categoria,
+            job_id=job_id,
+            qtd_resultados=len(places),
+            saturada=saturada,
+            nivel=celula.nivel,
+        )
+        sessao.commit()
+        return novos, afetados
+
+
+def _finalizar_job(engine: Engine, resultado: ResultadoVarredura) -> None:
+    assert resultado.job_id is not None
+    with abrir_sessao(engine) as sessao:
+        marcar_job(
+            sessao,
+            resultado.job_id,
+            resultado.estado,
+            total_encontrado=resultado.total_bruto,
+            total_processado=resultado.celulas_visitadas,
+        )
+        sessao.commit()
 
 
 async def varrer(
@@ -83,24 +141,35 @@ async def varrer(
 
         celula = fila.popleft()
 
-        with abrir_sessao(engine) as sessao:
-            registro_celula = obter_celula(sessao, celula.id, categoria)
-            if registro_celula is not None:
-                if registro_celula.saturada:
-                    enfileirar_filhas(replace(celula, nivel=registro_celula.nivel))
-                resultado.celulas_puladas += 1
-                if ao_progredir:
-                    ao_progredir(
-                        resultado.celulas_visitadas + resultado.celulas_puladas,
-                        resultado.celulas_visitadas
-                        + resultado.celulas_puladas
-                        + len(fila),
-                        resultado,
-                    )
-                continue
-            if chamadas_hoje(sessao) >= teto:
-                resultado.estado = EstadoJob.PAUSED_QUOTA
-                break
+        leitura = asyncio.create_task(
+            asyncio.to_thread(_consultar_celula, engine, celula, categoria, teto)
+        )
+        try:
+            registro_celula, quota_atingida = await asyncio.shield(leitura)
+        except asyncio.CancelledError:
+            # Cancelar o await nao encerra a unidade SQL na thread.
+            while not leitura.done():
+                try:
+                    await asyncio.shield(leitura)
+                except asyncio.CancelledError:
+                    continue
+            leitura.result()
+            raise
+        if registro_celula is not None:
+            saturada_anterior, nivel = registro_celula
+            if saturada_anterior:
+                enfileirar_filhas(replace(celula, nivel=nivel))
+            resultado.celulas_puladas += 1
+            if ao_progredir:
+                ao_progredir(
+                    resultado.celulas_visitadas + resultado.celulas_puladas,
+                    resultado.celulas_visitadas + resultado.celulas_puladas + len(fila),
+                    resultado,
+                )
+            continue
+        if quota_atingida:
+            resultado.estado = EstadoJob.PAUSED_QUOTA
+            break
 
         try:
             busca = await buscar_texto(
@@ -131,22 +200,41 @@ async def varrer(
 
         saturada = len(busca.places) >= LIMIAR_SATURACAO
 
-        # Uma transação por célula: ou a célula inteira ficou registrada, ou nada.
-        with abrir_sessao(engine) as sessao:
-            for resposta in busca.places:
-                resultado.leads_afetados.add(resposta.id)
-                if upsert_place(sessao, place_de_resposta(resposta, cidade)):
-                    resultado.novos += 1
-            registrar_celula(
-                sessao,
-                celula_id=celula.id,
-                categoria=categoria,
-                job_id=job_id,
-                qtd_resultados=len(busca.places),
-                saturada=saturada,
-                nivel=celula.nivel,
+        escrita = asyncio.create_task(
+            asyncio.to_thread(
+                _persistir_celula,
+                engine,
+                celula,
+                categoria,
+                cidade,
+                job_id,
+                busca.places,
+                saturada,
             )
-            sessao.commit()
+        )
+        try:
+            novos, afetados = await asyncio.shield(escrita)
+        except asyncio.CancelledError:
+            # Cancelar o await nao encerra a unidade SQL na thread.
+            while not escrita.done():
+                try:
+                    await asyncio.shield(escrita)
+                except asyncio.CancelledError:
+                    continue
+            novos, afetados = escrita.result()
+            resultado.novos += novos
+            resultado.leads_afetados.update(afetados)
+            resultado.celulas_visitadas += 1
+            resultado.total_bruto += len(busca.places)
+            if ao_progredir:
+                ao_progredir(
+                    resultado.celulas_visitadas + resultado.celulas_puladas,
+                    resultado.celulas_visitadas + resultado.celulas_puladas + len(fila),
+                    resultado,
+                )
+            raise
+        resultado.novos += novos
+        resultado.leads_afetados.update(afetados)
 
         resultado.celulas_visitadas += 1
         resultado.total_bruto += len(busca.places)
@@ -169,14 +257,19 @@ async def varrer(
         resultado.estado = EstadoJob.COMPLETED
 
     if job_id is not None:
-        with abrir_sessao(engine) as sessao:
-            marcar_job(
-                sessao,
-                job_id,
-                resultado.estado,
-                total_encontrado=resultado.total_bruto,
-                total_processado=resultado.celulas_visitadas,
-            )
-            sessao.commit()
+        fechamento = asyncio.create_task(
+            asyncio.to_thread(_finalizar_job, engine, resultado)
+        )
+        try:
+            await asyncio.shield(fechamento)
+        except asyncio.CancelledError:
+            # Cancelar o await nao encerra a unidade SQL na thread.
+            while not fechamento.done():
+                try:
+                    await asyncio.shield(fechamento)
+                except asyncio.CancelledError:
+                    continue
+            fechamento.result()
+            raise
 
     return resultado

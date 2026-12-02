@@ -1,0 +1,120 @@
+# Standalone file: never merge with the artificial or production Compose files.
+name: ${MAPSCOUT_REAL_LOCAL_PROJECT:?Prepare an exclusive real-local project}
+services:
+  backend:
+    image: ${MAPSCOUT_REAL_LOCAL_IMAGE:?Select an existing reviewed local image}
+    pull_policy: never
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    environment:
+      PYTHON_DOTENV_DISABLED: "1"
+      DATABASE_URL: sqlite:////data/piloto-real-local.sqlite
+      MAPSCOUT_INTERFACE_PRINCIPAL: react
+      MAPSCOUT_MODO_REVISAO: ${MAPSCOUT_REAL_LOCAL_MODE:-consulta}
+      MAPSCOUT_REAL_LOCAL_LIFESPAN: ${MAPSCOUT_REAL_LOCAL_LIFESPAN:-off}
+      MAPSCOUT_AUTOMACOES_AUTOMATICAS: desabilitadas
+      MAPSCOUT_SECRET_KEY: ${MAPSCOUT_SECRET_KEY:?Supply a dedicated session key through the process environment}
+      MAPSCOUT_USERS: ${MAPSCOUT_USERS:?Supply dedicated users through the process environment}
+      GOOGLE_MAPS_API_KEY: ${GOOGLE_MAPS_API_KEY:-}
+      OPENAI_API_KEY: ""
+      MAPSCOUT_TETO_CHAMADAS_DIA: ${MAPSCOUT_REAL_LOCAL_QUOTA:?Start with zero; change only after prerequisites}
+      MAPSCOUT_RATE_LIMIT_RPS: "1"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      ALL_PROXY: ""
+    command:
+      - python
+      - -c
+      - |
+        import os, sys
+        mode = os.environ['MAPSCOUT_MODO_REVISAO']
+        lifespan = os.environ['MAPSCOUT_REAL_LOCAL_LIFESPAN']
+        if (mode, lifespan) not in {('consulta', 'off'), ('desativado', 'on')}:
+            raise SystemExit('Invalid real-local mode/lifespan pair; refusing app import')
+        os.execv(sys.executable, [sys.executable, '-m', 'uvicorn', 'mapscout.web.app:app',
+            '--host', '0.0.0.0', '--port', '8000', '--workers', '1', '--lifespan', lifespan,
+            '--proxy-headers', '--forwarded-allow-ips', '${MAPSCOUT_REAL_LOCAL_PREFIX:?}.2'])
+    volumes:
+      - data:/data
+      - backups:/backups
+    deploy:
+      replicas: 1
+    networks:
+      application:
+        ipv4_address: ${MAPSCOUT_REAL_LOCAL_PREFIX:?}.3
+  proxy:
+    image: nginx:1.28.0-alpine3.21@sha256:30f1c0d78e0ad60901648be663a710bdadf19e4c10ac6782c235200619158284
+    pull_policy: never
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MAPSCOUT_REAL_LOCAL_PORT:?Set an unused loopback TLS port}:443"
+    environment:
+      MAPSCOUT_HOST: localhost
+      NGINX_ENVSUBST_FILTER: ^MAPSCOUT_HOST$
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - type: bind
+        source: ${MAPSCOUT_REAL_LOCAL_TLS_DIR:?Supply an existing external TLS directory}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      application:
+        ipv4_address: ${MAPSCOUT_REAL_LOCAL_PREFIX:?}.2
+  init-db:
+    profiles: [maintenance]
+    image: ${MAPSCOUT_REAL_LOCAL_IMAGE:?Select an existing reviewed local image}
+    pull_policy: never
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PYTHON_DOTENV_DISABLED: "1"
+    volumes:
+      - data:/data
+    entrypoint: [python, -c]
+    command:
+      - |
+        import os
+        from mapscout.db.session import criar_engine, preparar_banco
+        path = '/data/piloto-real-local.sqlite'
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        os.chmod('/data', 0o700)
+        engine = criar_engine('sqlite:///' + path)
+        preparar_banco(engine)
+        engine.dispose()
+  backup:
+    profiles: [maintenance]
+    image: ${MAPSCOUT_REAL_LOCAL_IMAGE:?Select an existing reviewed local image}
+    pull_policy: never
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PYTHON_DOTENV_DISABLED: "1"
+    entrypoint: [python, /app/scripts/sqlite_backup.py]
+    volumes:
+      - data:/data
+      - backups:/backups
+networks:
+  application:
+    # Egress enabled for future authorized collection; not certified isolation.
+    ipam:
+      config:
+        - subnet: ${MAPSCOUT_REAL_LOCAL_PREFIX:?}.0/24
+volumes:
+  data: {}
+  backups: {}

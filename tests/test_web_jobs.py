@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -57,7 +58,7 @@ def test_enriquecer_job_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifica disparo de enriquecimento via requisição POST."""
     monkeypatch.setattr(
         "mapscout.web.app.gerenciador_tarefas.iniciar_enriquecimento",
-        lambda **kwargs: True,
+        AsyncMock(return_value=True),
     )
     response = client.post("/api/jobs/enriquecer")
     assert response.status_code == 200

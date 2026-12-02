@@ -26,6 +26,111 @@ distribuido. Guia publicavel de execucao: [validacao local](docs/DEPLOY_LOCAL.md
 
 ## Estado atual
 
+**02/12/2026 — correção de concorrência e prontidão Render em execução aprovada.**
+Plano aprovado inclui commit/push na branch codex/preparacao-deploy e deploy
+artificial após os gates; não inclui dados reais, merge em main ou gastos.
+SQL dos caminhos async operacionais extraído para unidades em threads, com
+sessões fechadas na unidade e exclusão mantida até commit/finalização. Regressão
+RED de saturação reproduzida; GREEN com Uvicorn/TCP real e PostgreSQL exclusivo,
+incluindo cancelamento repetido. Pool5/overflow0 mantido. Preflight artificial
+estrito cobre quota0, lifespan off, automações off, banco explícito e TLS/CA.
+Integrados três commits remotos de preparo SQLite explícito e lifecycle seguro,
+preservando o diff local em snapshot/patch verificáveis. Importação não prepara
+schema; scheduler canônico opt-in, padrão OFF, com alias legado validado.
+Revisão independente fechou risco nas fixtures: query de conexão e overrides
+libpq PG* recusados antes de conectar. Validação integrada aprovada: Ruff/format,
+Mypy150 arquivos, Pytest1394 aprovados/4 skips, ESLint/TypeScript/types,
+Vitest268 e build;184 E2E desktop/mobile nos dois bancos e entradas. Build
+Docker real UID10001 e guard fail-closed comprovados, sem ensaio de rede novo.
+Timeout Vitest inicial preservado; repetição serial e padrão completas verdes.
+Proxy de ingresso do Render sem CIDRs
+comprovados; alternativa de origem fixa/limite global aguarda decisão explícita.
+Backup novo bloqueado por timeout TCP5432 em Windows e Docker; projeto aparece
+saudável no conector. Sem atribuição causal à VPN/rede, sem flexibilização TLS.
+Coleta permanece0: [gate público de fonte/custo](docs/GOOGLE_PLACES_GATE_DADOS_REAIS_20261202.md).
+Nenhuma alteração no serviço Render; Auto-Deploy Off e branch main reconfirmados.
+Ver [plano aprovado](docs/superpowers/plans/2026-12-02-prontidao-render-e-dados-reais.md).
+
+**01/12/2026 — ensaio Supabase cloud artificial e controle do Render.**
+Projeto exclusivo mapscout-artificial Free, us-east-1, PostgreSQL17.12; SSL
+enforcement ativo, Data API desabilitada, runtime limitado e TLS verify-full.
+Conta correta acessada pelo Brave, com autorizacao do usuario para seu socio.
+Bootstrap explicito e34 fixtures artificiais; equivalencia de quatro consultas
+SQLite/cloud, E2E consulta e qualificacao desktop/mobile aprovados, backup17 e
+restore17 em destino novo com igualdade integral dos registros. Imagem Docker
+atual conecta ao cloud como UID10001 e passa preflight sem regravar schema.
+Corrigidos search_path no papel do pooler, reserva apos flush/DML, pool5 sem
+overflow e runbook de restore. Falhas e esperas cloud documentadas, sem ocultar
+as rodadas anteriores. Medianas Windows/cloud de1160,90 a1796,33ms para34 casos:
+nao atende500ms e nao certifica desempenho do Render ou bases grandes.
+Auto-Deploy do servico Render confirmado **Off**; nenhum deploy/secret/push.
+Checks finais aprovados: Ruff/format, Mypy137 arquivos, Pytest1077 (95 PostgreSQL),
+ESLint/TypeScript/types, Vitest268, build e184 E2E gerais desktop/mobile nos dois
+bancos e entradas. Mais4 E2E cloud finais, TLS/cookie/Origin/allowlist e CA
+incorreta rejeitada. Segunda medicao pool5:1107,80 a1287,63ms de mediana, ainda
+acima500ms; historico/carga distintos impedem atribuir diferenca ao pool.
+Backup restaurado tambem preservou todas as15 tabelas apos reinicio local.
+GO para encerrar ensaio cloud artificial restrito; sem GO para publicacao.
+[Evidencias e gates](docs/SUPABASE_ENSAIO_CLOUD_20261201.md).
+NO-GO para producao, dados reais e coleta; autorizacao de fonte/quota R$0 e
+validacao no host Render continuam independentes. Instancia SQLite anterior
+preservada. Os paragrafos datados seguintes sao registros historicos anteriores.
+Revisao Hume identificou risco de bloqueio do event loop por SQL sincrono nos
+caminhos async sob saturacao: pool5 apenas mitiga capacidade, sem corrigir esse
+mecanismo. Gate separado antes de publicar operacoes irrestritas; sem refatoracao
+ampla neste ensaio restrito.
+
+**Adaptacao PostgreSQL autorizada e validada artificialmente em30/11/2026.**
+Usuario aprovou executar o plano Render/Supabase primeiro em banco descartavel,
+preservando SQLite e regras existentes. Catalogo/projecao compartilhados,
+reserva transacional, bootstrap offline/preflight read-only, modos restritos e
+backup/restore nativo implementados. Restore, TLS, proxy HTTPS, privilegios
+limitados e persistencia apos reinicio comprovados localmente. Suites finais:
+1.074 Pytest (92 PostgreSQL), 268 Vitest e 184 E2E desktop/mobile nos dois bancos
+e duas entradas, com build estavel; Ruff/format/Mypy/ESLint/TypeScript/types/build
+aprovados. Falhas anteriores de execucao concorrente documentadas e rodadas
+completas repetidas sem enfraquecer testes. Limites de desempenho SQLite aprovados
+anteriormente permanecem historicos, sem certificacao automatica para PostgreSQL.
+Medianas locais PostgreSQL abaixo500ms para a fixture de1.000; regressao superior
+a20% em alguns recortes e filtro vazio acima5ms documentados, sem estender a
+excecao aprovada para SQLite. GO somente para concluir a prova local e solicitar
+ensaio cloud artificial; producao/desempenho remoto continuam sem validacao.
+[Relatorio atual](docs/POSTGRES_ADAPTACAO_E_VALIDACAO_20261130.md) e
+[operacao PostgreSQL](deploy/POSTGRES.md). NO-GO para push, deploy e dados reais;
+naquele corte ainda nao havia projeto Supabase criado. O registro seguinte
+preserva a investigacao anterior.
+
+**Decisao de hospedagem em investigacao (30/11/2026): Render Free + Supabase Free.**
+Orcamento confirmado R$0; alvo futuro restaurantes/Goiania, amostra limitada ao
+uso gratuito e permissoes comprovados. Supabase ainda sem projeto exclusivo;
+chave Places a confirmar. Painel Render verificado em leitura: main/bc8320c,
+Auto-Deploy On Commit; push segue bloqueado. PostgreSQL exige adaptacao explicita
+de SQL/fingerprints/quota/transacoes/restricao/backup, nao apenas DATABASE_URL.
+[Viabilidade e plano para decisao](docs/DEPLOY_RENDER_SUPABASE_VIABILIDADE_E_PLANO.md).
+Sem mudanca de banco/arquitetura, criacao cloud, coleta real ou deploy nesta etapa.
+
+**Atualizacao em30/11/2026 — correcao da abordagem geral e preparacao local autorizadas.**
+Usuario ativou o fluxo do arquiteto e aprovou executar a sequencia recomendada:
+corrigir abordagem/cache, preparar instancia local separada e somente depois
+avaliar coleta real limitada e hospedagem. Os registros abaixo permanecem como
+historico; a autorizacao atual nao resolve credenciais, finalidade/quota/fonte,
+permissoes de armazenamento Google nem persistencia na hospedagem.
+
+- Abordagem geral agora usa texto conservador canonico para todos os campos;
+  hash de AiCache v3 rejeita caches anteriores sem reescrever historicos em GET.
+- Scheduler pode ficar explicitamente desabilitado no lifespan operacional,
+  preservando reconciliacao de lotes apos restart. Padrao existente preservado.
+- Configuracao local separada preparada em `deploy/REAL_LOCAL.md`, HTTPS privado,
+  SQLite exclusivo, worker unico, consulta/off inicial e quota0.
+- Ensaios Docker/HTTPS/reinicio/backup/restore apenas artificiais; nenhuma coleta
+  real, segredo pessoal, banco pessoal, push ou deploy publico executado.
+- Render gratuito com SQLite efemero continua NO-GO para dados duraveis;
+  configuracao efetiva/autodeploy do servico exige login e ainda nao foi confirmada.
+- Caminho C continua efetivo enquanto gates reais estiverem abertos; caminhos
+  VM A/B seguem suspensos. Corte8 e ressalvas de desempenho/escala inalterados.
+
+Resultado e evidencias: [correcao e preparo local](docs/CORRECAO_ABORDAGEM_E_PREPARACAO_LOCAL_20261130.md).
+
 **Direcao prioritaria aprovada: Caminho C, validacao artificial offline.**
 Caminhos A/B suspensos ate novas evidencias materiais; sem novos experimentos
 Desktop/VPN/hipervisor/firewall. Reparo minimo autorizado da venv concluido com

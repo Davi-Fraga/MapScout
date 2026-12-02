@@ -684,9 +684,9 @@ def test_fallback_sem_evidencia_nao_afirma_site_ausente(sessao: Session) -> None
         presence_level=None,
     )
     abordagem = gerar_rascunho_abordagem(place, sessao=sessao)
-    assert "site cadastrado no perfil do Google" in abordagem.justificativa
+    assert "O campo de site do cadastro local contém a URL:" in abordagem.justificativa
     assert "sem site cadastrado" not in abordagem.justificativa
-    assert "ausência de site" not in abordagem.justificativa
+    assert "não comprova ausência de site próprio" in abordagem.justificativa
 
 
 def test_download_legado_sem_arquivo_compartilhado(

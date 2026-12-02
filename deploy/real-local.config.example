@@ -1,0 +1,11 @@
+# Nonsecret Compose interpolation only. Never add credentials to this file.
+# Generate a unique copy with scripts/prepare_real_local.ps1.
+MAPSCOUT_REAL_LOCAL_PROJECT=mapscout-real-local-REPLACE_WITH_UNIQUE_ID
+MAPSCOUT_REAL_LOCAL_IMAGE=mapscout:REPLACE_WITH_REVIEWED_LOCAL_TAG
+MAPSCOUT_REAL_LOCAL_PORT=18877
+MAPSCOUT_REAL_LOCAL_QUOTA=0
+MAPSCOUT_REAL_LOCAL_MODE=consulta
+MAPSCOUT_REAL_LOCAL_LIFESPAN=off
+# Candidate only; check Docker, host and VPN overlap before any runtime action.
+MAPSCOUT_REAL_LOCAL_PREFIX=172.30.81
+MAPSCOUT_REAL_LOCAL_TLS_DIR='REPLACE_WITH_EXISTING_EXTERNAL_TLS_DIRECTORY'

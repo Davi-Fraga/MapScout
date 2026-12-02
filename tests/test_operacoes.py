@@ -453,8 +453,8 @@ async def test_manual_monitor_exclusao(
     await asyncio.gather(manager._tarefa_async, return_exceptions=True)
     manager.status = "idle"
     assert manager.reservar_monitor()
-    assert not manager.iniciar_enriquecimento(engine=banco)
-    assert not manager.iniciar_varredura(
+    assert not await manager.iniciar_enriquecimento(engine=banco)
+    assert not await manager.iniciar_varredura(
         categoria="dentista",
         cidade="Campinas",
         lat=0,
@@ -464,7 +464,7 @@ async def test_manual_monitor_exclusao(
         engine=banco,
     )
     manager.liberar_monitor(set())
-    assert manager.iniciar_enriquecimento(engine=banco)
+    assert await manager.iniciar_enriquecimento(engine=banco)
 
 
 def test_enriquecimento_preserva_status_concorrente(banco: Engine) -> None:
@@ -550,7 +550,7 @@ async def test_monitor_libera_em_falha_e_publica_alteracoes(
 
     async def diagnosticar(place: Place) -> Place:
         assert manager.monitor_ativo
-        assert not manager.iniciar_enriquecimento(engine=banco)
+        assert not await manager.iniciar_enriquecimento(engine=banco)
         place.presence_evidence = "Evidencia do monitor"
         return place
 

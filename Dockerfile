@@ -34,6 +34,7 @@ RUN groupadd --gid 10001 mapscout \
 COPY --from=dependencies /app/.venv /app/.venv
 COPY src/ /app/src/
 COPY scripts/sqlite_backup.py /app/scripts/sqlite_backup.py
+COPY scripts/start_render_artificial.py /app/scripts/start_render_artificial.py
 COPY scripts/seed_deployment_validation.py /app/scripts/seed_deployment_validation.py
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, time, timedelta
 
-from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, col, func, select
 
@@ -124,9 +123,9 @@ def registrar_api_call(sessao: Session, registro: RegistroChamada) -> ApiCall:
 def reservar_api_call(engine: Engine, teto: int, field_mask: str) -> int:
     """Reserva quota atomicamente no SQLite antes da tentativa."""
     with Session(engine) as sessao:
-        if engine.dialect.name != "sqlite":
-            raise RuntimeError("Reserva de quota requer o backend SQLite do projeto")
-        sessao.execute(text("BEGIN IMMEDIATE"))
+        from mapscout.db.transactions import reservar_escrita
+
+        reservar_escrita(sessao)
         if chamadas_hoje(sessao) >= teto:
             raise QuotaAtingidaError("Teto diario atingido")
         linha = registrar_api_call(

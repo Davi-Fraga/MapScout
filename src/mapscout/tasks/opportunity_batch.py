@@ -30,66 +30,128 @@ def _processar(engine: Engine, id: int, autor: str) -> str | None:
         return None
 
 
+def _listar_itens(engine: Engine, batch_id: int) -> list[int]:
+    with Session(engine) as sessao:
+        return [
+            id
+            for id in sessao.exec(
+                select(OpportunityEvaluationBatchItem.id)
+                .where(OpportunityEvaluationBatchItem.batch_id == batch_id)
+                .order_by(col(OpportunityEvaluationBatchItem.ordem))
+            )
+            if id is not None
+        ]
+
+
+def _processar_e_consultar(
+    engine: Engine, id: int, autor: str
+) -> tuple[str | None, set[int]]:
+    afetado = _processar(engine, id, autor)
+    if not afetado:
+        return None, set()
+    with Session(engine) as sessao:
+        ids = sessao.exec(
+            select(LeadOpportunity.id)
+            .join(
+                OpportunityAssessment,
+                col(OpportunityAssessment.id) == col(LeadOpportunity.assessment_id),
+            )
+            .where(OpportunityAssessment.place_id == afetado)
+        )
+        return afetado, {id for id in ids if id is not None}
+
+
+def _finalizar(engine: Engine, batch_id: int, interrompido: bool = False) -> str:
+    with Session(engine) as sessao:
+        finalizar(sessao, batch_id, interrompido=interrompido)
+        batch = sessao.get(OpportunityEvaluationBatch, batch_id)
+        assert batch is not None
+        return batch.estado
+
+
 async def executar_lote(
     manager: TaskManager, engine: Engine, batch_id: int, autor: str
 ) -> None:
     """Processa um item por thread/sessao, sem rede ou repeticao automatica."""
     try:
-        with Session(engine) as sessao:
-            ids = [
-                i.id
-                for i in sessao.exec(
-                    select(OpportunityEvaluationBatchItem)
-                    .where(OpportunityEvaluationBatchItem.batch_id == batch_id)
-                    .order_by(col(OpportunityEvaluationBatchItem.ordem))
-                )
-            ]
+        leitura = asyncio.create_task(
+            asyncio.to_thread(_listar_itens, engine, batch_id)
+        )
+        try:
+            ids = await asyncio.shield(leitura)
+        except asyncio.CancelledError:
+            # Cancelar o await nao encerra a unidade SQL na thread.
+            while not leitura.done():
+                try:
+                    await asyncio.shield(leitura)
+                except asyncio.CancelledError:
+                    continue
+            leitura.result()
+            raise
         manager.total = len(ids)
         for id in ids:
             assert id is not None
             thread = asyncio.create_task(
-                asyncio.to_thread(_processar, engine, id, autor)
+                asyncio.to_thread(_processar_e_consultar, engine, id, autor)
             )
             try:
-                afetado = await asyncio.shield(thread)
+                afetado, oportunidades = await asyncio.shield(thread)
             except asyncio.CancelledError:
-                # A thread pode commitar: aguardar antes de marcar remanescentes.
-                await thread
+                # Cancelar o await nao encerra a unidade SQL na thread.
+                while not thread.done():
+                    try:
+                        await asyncio.shield(thread)
+                    except asyncio.CancelledError:
+                        continue
+                afetado, oportunidades = thread.result()
+                if afetado:
+                    manager.registrar_assessments(afetado, oportunidades)
                 raise
             if afetado:
-                with Session(engine) as sessao:
-                    ids_oportunidades = sessao.exec(
-                        select(LeadOpportunity.id)
-                        .join(
-                            OpportunityAssessment,
-                            col(OpportunityAssessment.id)
-                            == col(LeadOpportunity.assessment_id),
-                        )
-                        .where(OpportunityAssessment.place_id == afetado)
-                    )
-                    manager.registrar_assessments(
-                        afetado, {id for id in ids_oportunidades if id is not None}
-                    )
+                manager.registrar_assessments(afetado, oportunidades)
             manager.progresso_atual += 1
             manager.porcentagem = manager.progresso_atual * 100 // max(1, manager.total)
-        with Session(engine) as sessao:
-            finalizar(sessao, batch_id)
-            batch = sessao.get(OpportunityEvaluationBatch, batch_id)
-            assert batch is not None
-            manager.status = (
-                "partially_completed"
-                if batch.estado == "parcialmente_concluido"
-                else "failed"
-                if batch.estado == "falhou"
-                else "completed"
-            )
-            manager.mensagem = (
-                f"Avaliacao local: {batch.estado}. Consulte o recibo persistido."
-            )
+        fechamento = asyncio.create_task(
+            asyncio.to_thread(_finalizar, engine, batch_id)
+        )
+        try:
+            estado = await asyncio.shield(fechamento)
+        except asyncio.CancelledError:
+            # Cancelar o await nao encerra a unidade SQL na thread.
+            while not fechamento.done():
+                try:
+                    await asyncio.shield(fechamento)
+                except asyncio.CancelledError:
+                    continue
+            fechamento.result()
+            raise
+        manager.status = (
+            "partially_completed"
+            if estado == "parcialmente_concluido"
+            else "failed"
+            if estado == "falhou"
+            else "completed"
+        )
+        manager.mensagem = f"Avaliacao local: {estado}. Consulte o recibo persistido."
     except BaseException:
-        manager.status = "failed"
-        with Session(engine) as sessao:
-            finalizar(sessao, batch_id, interrompido=True)
+        try:
+            fechamento = asyncio.create_task(
+                asyncio.to_thread(_finalizar, engine, batch_id, True)
+            )
+            try:
+                await asyncio.shield(fechamento)
+            except asyncio.CancelledError:
+                # Cancelar o await nao encerra a unidade SQL na thread.
+                while not fechamento.done():
+                    try:
+                        await asyncio.shield(fechamento)
+                    except asyncio.CancelledError:
+                        continue
+                fechamento.result()
+                raise
+        finally:
+            # O estado terminal tambem libera a exclusao operacional do manager.
+            manager.status = "failed"
         raise
     finally:
         manager.encerrado_em = agora_utc()

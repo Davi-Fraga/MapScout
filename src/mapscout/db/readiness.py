@@ -33,6 +33,13 @@ def validar_banco_preparado(engine: Engine) -> None:
     Raises:
         RuntimeError: Banco ausente, ilegível ou sem o schema necessário.
     """
+    if engine.dialect.name == "postgresql":
+        from mapscout.db.session import validar_schema_postgres
+
+        with engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            validar_schema_postgres(connection)
+        return
     leitura = engine
     url = engine.url
     if url.get_backend_name() == "sqlite":

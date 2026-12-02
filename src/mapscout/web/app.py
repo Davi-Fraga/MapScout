@@ -445,16 +445,8 @@ def kanban_endpoint(
     )
 
 
-@app.post("/api/leads/{place_id}/status", response_class=HTMLResponse)
-@app.post("/api/lead/{place_id}/status", response_class=HTMLResponse)
-async def atualizar_status_lead_endpoint(
-    request: Request,
-    place_id: str,
-    sessao: SessaoDep,
-    status: str | None = Query(default=None),
-) -> HTMLResponse:
-    """Atualiza o estágio e devolve o fragmento correspondente ao alvo HTMX."""
-    parsed = await ler_formulario(
+async def _formulario_status(request: Request) -> dict[str, str]:
+    return await ler_formulario(
         request,
         {
             "status",
@@ -470,6 +462,18 @@ async def atualizar_status_lead_endpoint(
             "ordenacao",
         },
     )
+
+
+@app.post("/api/leads/{place_id}/status", response_class=HTMLResponse)
+@app.post("/api/lead/{place_id}/status", response_class=HTMLResponse)
+def atualizar_status_lead_endpoint(
+    request: Request,
+    place_id: str,
+    sessao: SessaoDep,
+    parsed: Annotated[dict[str, str], Depends(_formulario_status)],
+    status: str | None = Query(default=None),
+) -> HTMLResponse:
+    """Atualiza o estágio e devolve o fragmento correspondente ao alvo HTMX."""
     candidatos = [
         v for v in (status, parsed.get("status"), parsed.get("novo_status")) if v
     ]
@@ -527,16 +531,20 @@ async def atualizar_status_lead_endpoint(
     )
 
 
+async def _formulario_nota(request: Request) -> NotaRequest:
+    return validar_formulario(
+        NotaRequest, dict(await ler_formulario(request, {"texto"}))
+    )
+
+
 @app.post("/api/leads/{place_id}/notas", response_class=HTMLResponse)
-async def adicionar_nota_endpoint(
+def adicionar_nota_endpoint(
     request: Request,
     place_id: str,
     sessao: SessaoDep,
+    dados: Annotated[NotaRequest, Depends(_formulario_nota)],
 ) -> HTMLResponse:
     """Adiciona anotação de contato e histórico ao lead."""
-    dados = validar_formulario(
-        NotaRequest, dict(await ler_formulario(request, {"texto"}))
-    )
     if sessao.get(Place, place_id) is None:
         raise HTTPException(404, "Lead nao encontrado.")
     adicionar_nota_lead(
@@ -564,15 +572,19 @@ async def adicionar_nota_endpoint(
     return HTMLResponse(content=conteudo)
 
 
+async def _formulario_vazio(request: Request) -> dict[str, str]:
+    return await ler_formulario(request, set())
+
+
 @app.post("/api/leads/{place_id}/block", response_class=HTMLResponse)
 @app.post("/api/lead/{place_id}/block", response_class=HTMLResponse)
-async def bloquear_lead_endpoint(
+def bloquear_lead_endpoint(
     request: Request,
     place_id: str,
     sessao: SessaoDep,
+    _formulario: Annotated[dict[str, str], Depends(_formulario_vazio)],
 ) -> HTMLResponse:
     """Registra opt-out definitivo do lead e remove da visualização."""
-    await ler_formulario(request, set())
     place = sessao.get(Place, place_id)
     if place is None:
         raise HTTPException(404, "Lead nao encontrado.")
@@ -683,7 +695,7 @@ async def iniciar_varredura_endpoint(request: Request) -> HTMLResponse:
         VarreduraRequest, {k: v for k, v in formulario.items() if v != ""}
     )
     try:
-        sucesso = gerenciador_tarefas.iniciar_varredura(
+        sucesso = await gerenciador_tarefas.iniciar_varredura(
             **dados.model_dump(), engine=_engine
         )
     except Exception:
@@ -710,7 +722,7 @@ async def iniciar_enriquecimento_endpoint(
         EnriquecimentoRequest, {"limite": limite, "concorrencia": concorrencia}
     )
     try:
-        sucesso = gerenciador_tarefas.iniciar_enriquecimento(
+        sucesso = await gerenciador_tarefas.iniciar_enriquecimento(
             engine=_engine, **dados.model_dump()
         )
     except Exception:

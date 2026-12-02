@@ -40,10 +40,10 @@ def test_task_manager_estado_inicial() -> None:
     assert status["porcentagem"] == 0
 
 
-def test_task_manager_sem_pendentes(engine_teste: Engine) -> None:
+async def test_task_manager_sem_pendentes(engine_teste: Engine) -> None:
     """Testa enriquecimento quando não há nenhum lead pendente."""
     tm = TaskManager()
-    iniciou = tm.iniciar_enriquecimento(engine=engine_teste)
+    iniciou = await tm.iniciar_enriquecimento(engine=engine_teste)
     assert iniciou is True
     status = tm.obter_status()
     assert status["status"] == "completed"

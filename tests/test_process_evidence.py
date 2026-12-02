@@ -5,7 +5,6 @@ from datetime import datetime
 from pathlib import Path
 from sqlite3 import Connection
 from time import perf_counter
-from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -305,8 +304,15 @@ def test_events_isolated_in_current_and_historical_catalog(sessao: Session) -> N
     assert original_review is not None
 
     def check_catalog(current: set[int], closed: set[int]) -> None:
-        database = cast(Connection, sessao.connection().connection.driver_connection)
-        writes = database.total_changes
+        connection = sessao.connection()
+        database = connection.connection.driver_connection
+        writes = database.total_changes if isinstance(database, Connection) else None
+        statements: list[str] = []
+
+        def capture(_conn: object, _cursor: object, sql: str, *_args: object) -> None:
+            statements.append(sql.lstrip().upper())
+
+        event.listen(connection, "before_cursor_execute", capture)
         details = {id: consultar_acompanhamento(sessao, id, "admin") for id in ids}
         for filters, expected in (
             (DiscoveryFilters(estado="atual", limite=1), current),
@@ -342,7 +348,13 @@ def test_events_isolated_in_current_and_historical_catalog(sessao: Session) -> N
             assert {item.oportunidade.id for item in filtered.items} == closed
             for item in filtered.items:
                 assert item.qualidade == details[item.oportunidade.id].qualidade
-        assert database.total_changes == writes
+        event.remove(connection, "before_cursor_execute", capture)
+        assert not any(
+            s.startswith(("INSERT", "UPDATE", "DELETE", "CREATE", "ALTER"))
+            for s in statements
+        )
+        if isinstance(database, Connection):
+            assert database.total_changes == writes
 
     check_catalog(ids, set())
     declared = registrar_acompanhamento(

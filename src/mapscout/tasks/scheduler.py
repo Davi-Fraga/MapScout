@@ -14,7 +14,7 @@ from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.engine import Engine
 
-from mapscout.db.models import agora_utc
+from mapscout.db.models import Place, agora_utc
 from mapscout.db.repo import (
     listar_places_para_rechecar,
     listar_places_por_nivel,
@@ -86,6 +86,28 @@ async def rotina_rechecar_sites_caidos(engine: Engine | None = None) -> int:
     return resultado.itens_processados
 
 
+def _contar_pendencias(engine: Engine) -> int:
+    with abrir_sessao(engine) as sessao:
+        return len(
+            listar_places_para_rechecar(
+                sessao, dias=DIAS_DADOS_ANTIGOS, limite=LIMITE_ROTINA
+            )
+        )
+
+
+def _carregar_caidos(engine: Engine) -> list[dict[str, Any]]:
+    with abrir_sessao(engine) as sessao:
+        return [
+            place.model_dump()
+            for place in listar_places_por_nivel(sessao, nivel=2, limite=LIMITE_ROTINA)
+        ]
+
+
+def _salvar_diagnostico(engine: Engine, dados: dict[str, Any]) -> None:
+    with abrir_sessao(engine) as sessao:
+        salvar_place_enriquecido(sessao, Place.model_validate(dados))
+
+
 async def _executar(
     rotina_id: RotinaId,
     engine: Engine | None,
@@ -110,25 +132,64 @@ async def _executar(
     try:
         eng = engine or criar_engine()
         if rotina_id == "conformidade_google":
-            with abrir_sessao(eng) as sessao:
-                pendentes = listar_places_para_rechecar(
-                    sessao, dias=DIAS_DADOS_ANTIGOS, limite=LIMITE_ROTINA
-                )
+            leitura = asyncio.create_task(asyncio.to_thread(_contar_pendencias, eng))
+            try:
+                pendentes = await asyncio.shield(leitura)
+            except asyncio.CancelledError:
+                # Cancelar o await nao encerra a unidade SQL na thread.
+                while not leitura.done():
+                    try:
+                        await asyncio.shield(leitura)
+                    except asyncio.CancelledError:
+                        continue
+                leitura.result()
+                raise
             execucao = replace(
                 execucao,
-                itens_avaliados=len(pendentes),
-                pendencias=len(pendentes),
+                itens_avaliados=pendentes,
+                pendencias=pendentes,
                 observacao="refresh_pendente" if pendentes else "sem_pendencias",
             )
         else:
-            with abrir_sessao(eng) as sessao:
-                caidos = listar_places_por_nivel(sessao, nivel=2, limite=LIMITE_ROTINA)
+            consulta = asyncio.create_task(asyncio.to_thread(_carregar_caidos, eng))
+            try:
+                caidos = await asyncio.shield(consulta)
+            except asyncio.CancelledError:
+                # Cancelar o await nao encerra a unidade SQL na thread.
+                while not consulta.done():
+                    try:
+                        await asyncio.shield(consulta)
+                    except asyncio.CancelledError:
+                        continue
+                consulta.result()
+                raise
             execucao = replace(execucao, observacao="reanalise")
-            for place in caidos:
+            for dados in caidos:
+                place = Place.model_validate(dados)
                 try:
                     atualizado = await enriquecer_place(place)
-                    with abrir_sessao(eng) as sessao:
-                        salvar_place_enriquecido(sessao, atualizado)
+                    escrita = asyncio.create_task(
+                        asyncio.to_thread(
+                            _salvar_diagnostico, eng, atualizado.model_dump()
+                        )
+                    )
+                    try:
+                        await asyncio.shield(escrita)
+                    except asyncio.CancelledError:
+                        # Cancelar o await nao encerra a unidade SQL na thread.
+                        while not escrita.done():
+                            try:
+                                await asyncio.shield(escrita)
+                            except asyncio.CancelledError:
+                                continue
+                        escrita.result()
+                        gerenciador_tarefas.registrar_alteracoes({place.place_id})
+                        execucao = replace(
+                            execucao,
+                            itens_processados=execucao.itens_processados + 1,
+                            itens_avaliados=execucao.itens_avaliados + 1,
+                        )
+                        raise
                     gerenciador_tarefas.registrar_alteracoes({place.place_id})
                     execucao = replace(
                         execucao, itens_processados=execucao.itens_processados + 1

@@ -254,7 +254,9 @@ def criar_router_operacoes(
         """Inicia varredura existente com quota e exclusao compartilhadas."""
         assert dados.lat is not None and dados.lng is not None
         try:
-            sucesso = manager.iniciar_varredura(**dados.model_dump(), engine=engine)
+            sucesso = await manager.iniciar_varredura(
+                **dados.model_dump(), engine=engine
+            )
         except Exception:
             manager.falhar_inicio()
             logging.getLogger(__name__).exception("Falha ao iniciar varredura")
@@ -273,7 +275,7 @@ def criar_router_operacoes(
     ) -> OperacaoResponse:
         """Inicia apenas o enriquecimento ja existente de leads pendentes."""
         try:
-            sucesso = manager.iniciar_enriquecimento(
+            sucesso = await manager.iniciar_enriquecimento(
                 **dados.model_dump(), engine=engine
             )
         except Exception:

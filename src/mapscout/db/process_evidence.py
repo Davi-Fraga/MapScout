@@ -107,6 +107,9 @@ def consultar_relatos(
       (SELECT (MIN(:page,MAX(1,(total+:limit-1)/:limit))-1)*:limit FROM totals))
     SELECT page.id,totals.total FROM totals LEFT JOIN page ON 1=1
     ORDER BY page.id DESC"""
+    if sessao.get_bind().dialect.name == "postgresql":
+        sql = sql.replace("MIN(:page,MAX(1,", "LEAST(:page,GREATEST(1,")
+        sql = sql.replace(":root", "CAST(:root AS integer)")
     rows = list(
         sessao.execute(
             text(sql), {"lead": place_id, "root": raiz, "limit": limite, "page": pagina}

@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from fastapi.routing import _EffectiveRouteContext, _IncludedRouter
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlmodel import SQLModel
 from starlette.responses import JSONResponse, RedirectResponse
@@ -49,6 +50,16 @@ ASSET_PATH = re.compile(
     r"/app/assets/[A-Za-z0-9_.-]+\.(?:js|css|png|jpg|jpeg|webp|svg|ico|woff2)\Z"
 )
 
+RESIDUAL_CHECKS = (
+    "SELECT 1 FROM search_jobs WHERE estado NOT IN "
+    "('completed','failed','cancelled') LIMIT 1",
+    "SELECT 1 FROM opportunity_evaluation_batches WHERE estado NOT IN "
+    "('concluido','parcialmente_concluido','falhou','interrompido',"
+    "'nao_admitido') LIMIT 1",
+    "SELECT 1 FROM opportunity_evaluation_batch_items "
+    "WHERE estado = 'pendente' LIMIT 1",
+)
+
 
 def validar_banco_revisao(modo: ModoRevisao) -> None:
     """Recusa banco ambiguo ou residual antes de preparar schema ou dados."""
@@ -61,7 +72,24 @@ def validar_banco_revisao(modo: ModoRevisao) -> None:
     ):
         raise RuntimeError("Revisao exige autenticacao propria definida no ambiente.")
     bruto = os.environ.get("DATABASE_URL", "")
-    url = make_url(bruto)
+    from mapscout.db.session import normalizar_database_url
+
+    url = make_url(normalizar_database_url(bruto))
+    if url.get_backend_name() == "postgresql":
+        from mapscout.db.session import criar_engine, validar_schema_postgres
+
+        engine = criar_engine(bruto)
+        try:
+            with engine.connect() as conn, conn.begin():
+                conn.execute(text("SET TRANSACTION READ ONLY"))
+                validar_schema_postgres(conn)
+                if any(conn.execute(text(sql)).first() for sql in RESIDUAL_CHECKS):
+                    raise RuntimeError(
+                        "Revisao recusada: trabalhos residuais no banco."
+                    )
+        finally:
+            engine.dispose()
+        return
     database = url.database or ""
     path = Path(database)
     if (
@@ -96,16 +124,7 @@ def validar_banco_revisao(modo: ModoRevisao) -> None:
             }
             if not expected_keys.issubset(actual_keys):
                 raise RuntimeError("Schema de revisao possui FKs ausentes.")
-        checks = (
-            "SELECT 1 FROM search_jobs WHERE estado NOT IN "
-            "('completed','failed','cancelled') LIMIT 1",
-            "SELECT 1 FROM opportunity_evaluation_batches WHERE estado NOT IN "
-            "('concluido','parcialmente_concluido','falhou','interrompido',"
-            "'nao_admitido') LIMIT 1",
-            "SELECT 1 FROM opportunity_evaluation_batch_items "
-            "WHERE estado = 'pendente' LIMIT 1",
-        )
-        if any(db.execute(sql).fetchone() for sql in checks):
+        if any(db.execute(sql).fetchone() for sql in RESIDUAL_CHECKS):
             raise RuntimeError("Revisao recusada: trabalhos residuais no banco.")
 
 

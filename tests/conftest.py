@@ -1,4 +1,4 @@
-"""Fixtures compartilhadas. Testes nunca acessam a rede."""
+"""Fixtures compartilhadas: rede externa negada, loopback artificial limitado."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import copy
 import json
 import os
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy.engine import Engine
@@ -97,6 +97,45 @@ def sessao(engine_memoria: Engine) -> Iterator[Session]:
         yield aberta
 
 
+@pytest.fixture
+def postgres_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+    """Prepara apenas schema UUID proprio no PostgreSQL artificial de loopback."""
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+
+    from mapscout.db.session import criar_engine, preparar_postgres_novo
+
+    url = os.environ.get("MAPSCOUT_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("PostgreSQL artificial nao configurado")
+    parsed = make_url(url)
+    if (
+        parsed.get_backend_name() != "postgresql"
+        or parsed.host != "127.0.0.1"
+        or parsed.port != 15437
+        or bool(parsed.query)
+        or any(name.upper().startswith("PG") for name in os.environ)
+        or not (parsed.database or "").startswith("mapscout_")
+    ):
+        pytest.fail("Somente banco PostgreSQL artificial exclusivo e permitido")
+    schema = "proof_" + uuid4().hex
+    monkeypatch.setenv("MAPSCOUT_POSTGRES_SCHEMA", schema)
+    monkeypatch.setenv("MAPSCOUT_POSTGRES_REVIEW_DATABASE", parsed.database or "")
+    monkeypatch.setenv("MAPSCOUT_POSTGRES_ALLOW_SCHEMA_INIT", "1")
+    engine = criar_engine(url)
+    preparar_postgres_novo(engine)
+    monkeypatch.delenv("MAPSCOUT_POSTGRES_ALLOW_SCHEMA_INIT")
+    try:
+        yield engine
+    finally:
+        # Only the generated schema in the guarded fixture database is removed.
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
 @pytest.fixture(autouse=True)
 def api_key_falsa(monkeypatch: pytest.MonkeyPatch, engine_memoria: Engine) -> None:
     """Garante uma chave de API no ambiente sem tocar em .env."""
@@ -109,10 +148,44 @@ def api_key_falsa(monkeypatch: pytest.MonkeyPatch, engine_memoria: Engine) -> No
     monkeypatch.setattr(modulo_app, "login_limiter", LoginLimiter())
     monkeypatch.setattr(modulo_app, "_engine", engine_memoria)
 
-    def negar_rede(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("Rede externa proibida nas fixtures locais")
+    # PostgreSQL exclusivo da fixture e listeners efêmeros criados neste teste.
+    # Não libera servidores arbitrários do host nem qualquer destino externo.
+    ports = {15437}
+    original_bind = socket.socket.bind
+    original_connect = socket.socket.connect
+    original_resolve = socket.getaddrinfo
 
-    monkeypatch.setattr(socket, "create_connection", negar_rede)
-    monkeypatch.setattr(socket, "getaddrinfo", negar_rede)
-    monkeypatch.setattr(socket.socket, "connect", negar_rede)
-    monkeypatch.setattr(socket.socket, "bind", negar_rede)
+    def allowed(address: object) -> bool:
+        return (
+            isinstance(address, tuple)
+            and len(address) >= 2
+            and address[0] in {"127.0.0.1", "::1"}
+            and address[1] in ports
+        )
+
+    def bind(sock: socket.socket, address: object) -> None:
+        if not (
+            isinstance(address, tuple)
+            and address[0] in {"127.0.0.1", "::1"}
+            and address[1] == 0
+        ):
+            pytest.fail("Bind permitido somente em loopback efêmero artificial")
+        original_bind(sock, address)
+        ports.add(sock.getsockname()[1])
+
+    def connect(sock: socket.socket, address: object) -> None:
+        if not allowed(address):
+            pytest.fail("Rede externa proibida nas fixtures locais")
+        assert isinstance(address, tuple)
+        original_connect(sock, address)
+
+    def resolve(host: object, port: object, *args: object, **kwargs: object) -> object:
+        if not allowed((host, port)):
+            pytest.fail("DNS externo proibido nas fixtures locais")
+        return cast(Callable[..., object], original_resolve)(
+            host, port, *args, **kwargs
+        )
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "bind", bind)

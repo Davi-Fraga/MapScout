@@ -27,6 +27,17 @@ from mapscout.enrichment.service import enriquecer_lote
 logger = logging.getLogger(__name__)
 
 
+async def _concluir_preparacao[T](tarefa: asyncio.Task[T]) -> tuple[T, bool]:
+    cancelada = False
+    while True:
+        try:
+            return await asyncio.shield(tarefa), cancelada
+        except asyncio.CancelledError:
+            if tarefa.cancelled():
+                raise
+            cancelada = True
+
+
 class TaskManager:
     """Orquestra a execução assíncrona de varreduras e enriquecimentos em background."""
 
@@ -53,6 +64,7 @@ class TaskManager:
         self._revisoes_leads: dict[str, int] = {}
         self._revisoes_contatos: dict[str, int] = {}
         self.reserva_admissao = False
+        self.admissao_lote: asyncio.Task[tuple[int, bool]] | None = None
         self.assessments_alterados: set[str] = set()
         self.revisao_assessments = 0
         self.oportunidades_assessments: set[int] = set()
@@ -198,7 +210,7 @@ class TaskManager:
         self.mensagem = "Cancelamento solicitado..."
         return True
 
-    def iniciar_varredura(
+    async def iniciar_varredura(
         self,
         *,
         categoria: str,
@@ -212,7 +224,7 @@ class TaskManager:
         """Inicia varredura geográfica em background se não houver outra ativa."""
         if self.ocupado():
             return False
-
+        self.reserva_admissao = True
         self._reiniciar("varredura")
         self.mensagem = f"Iniciando varredura para '{categoria}' em {cidade}..."
         self.progresso_atual = 0
@@ -225,23 +237,35 @@ class TaskManager:
             "total_bruto": 0,
         }
 
-        with abrir_sessao(engine) as sessao:
-            job = criar_job(sessao, query=f"{categoria} em {cidade}", cidade=cidade)
-            self.job_id = job.id
+        def preparar() -> int | None:
+            with abrir_sessao(engine) as sessao:
+                job = criar_job(sessao, query=f"{categoria} em {cidade}", cidade=cidade)
+                return job.id
 
-        self._tarefa_async = asyncio.create_task(
-            self._executar_varredura(
-                categoria=categoria,
-                cidade=cidade,
-                lat=lat,
-                lng=lng,
-                raio_km=raio_km,
-                passo_m=passo_m,
-                engine=engine,
-                job_id=self.job_id,
+        try:
+            self.job_id, cancelada = await _concluir_preparacao(
+                asyncio.create_task(asyncio.to_thread(preparar))
             )
-        )
-        return True
+            self._tarefa_async = asyncio.create_task(
+                self._executar_varredura(
+                    categoria=categoria,
+                    cidade=cidade,
+                    lat=lat,
+                    lng=lng,
+                    raio_km=raio_km,
+                    passo_m=passo_m,
+                    engine=engine,
+                    job_id=self.job_id,
+                )
+            )
+            if cancelada:
+                raise asyncio.CancelledError
+            return True
+        except Exception:
+            self.falhar_inicio()
+            raise
+        finally:
+            self.reserva_admissao = False
 
     async def _executar_varredura(
         self,
@@ -301,41 +325,58 @@ class TaskManager:
                     "Teto diário de chamadas da Places API atingido. Retome amanhã."
                 )
             else:
+                try:
+
+                    def registrar() -> None:
+                        with abrir_sessao(engine) as sessao:
+                            registrar_zona_varrida(
+                                sessao,
+                                cidade=cidade,
+                                categoria=categoria,
+                                lat=lat,
+                                lng=lng,
+                                raio_km=raio_km,
+                                passo_m=passo_m,
+                                total_encontrados=resultado.novos,
+                            )
+
+                    _, cancelada = await _concluir_preparacao(
+                        asyncio.create_task(asyncio.to_thread(registrar))
+                    )
+                    if cancelada:
+                        raise asyncio.CancelledError
+                except Exception:
+                    logger.exception("Falha ao registrar zona da varredura")
                 self.status = "completed"
                 self.porcentagem = 100
                 self.mensagem = (
                     f"Varredura concluída! {resultado.total_bruto} processados, "
                     f"{resultado.novos} novos cadastrados."
                 )
-                try:
-                    with abrir_sessao(engine) as sessao:
-                        registrar_zona_varrida(
-                            sessao,
-                            cidade=cidade,
-                            categoria=categoria,
-                            lat=lat,
-                            lng=lng,
-                            raio_km=raio_km,
-                            passo_m=passo_m,
-                            total_encontrados=resultado.novos,
-                        )
-                except Exception:
-                    logger.exception("Falha ao registrar zona da varredura")
         except Exception as erro:
-            self.status = "failed"
+            detalhe_erro = str(erro)
             self.mensagem = (
                 "Falha na varredura. Os resultados ja salvos foram preservados."
             )
             logger.exception("Falha na varredura %s", self.execucao_id)
-            if job_id is not None:
-                with abrir_sessao(engine) as sessao:
-                    marcar_job(sessao, job_id, EstadoJob.FAILED, erro=str(erro))
-                    sessao.commit()
+
+            def registrar_falha() -> None:
+                if job_id is not None:
+                    with abrir_sessao(engine) as sessao:
+                        marcar_job(sessao, job_id, EstadoJob.FAILED, erro=detalhe_erro)
+                        sessao.commit()
+
+            try:
+                await _concluir_preparacao(
+                    asyncio.create_task(asyncio.to_thread(registrar_falha))
+                )
+            finally:
+                self.status = "failed"
         finally:
             self.encerrado_em = agora_utc()
             self.registrar_alteracoes(afetados, contatos=True)
 
-    def iniciar_enriquecimento(
+    async def iniciar_enriquecimento(
         self,
         *,
         engine: Engine,
@@ -346,11 +387,32 @@ class TaskManager:
         """Inicia o diagnóstico de presença digital em segundo plano."""
         if self.ocupado():
             return False
-
-        with abrir_sessao(engine) as sessao:
-            places = listar_places_para_enriquecer(sessao, forcar=forcar, limite=limite)
-
+        self.reserva_admissao = True
         self._reiniciar("enriquecimento")
+
+        def preparar() -> list[Place]:
+            with abrir_sessao(engine) as sessao:
+                return listar_places_para_enriquecer(
+                    sessao, forcar=forcar, limite=limite
+                )
+
+        try:
+            places, cancelada = await _concluir_preparacao(
+                asyncio.create_task(asyncio.to_thread(preparar))
+            )
+            self._agendar_enriquecimento(engine, places, concorrencia)
+            if cancelada:
+                raise asyncio.CancelledError
+            return True
+        except Exception:
+            self.falhar_inicio()
+            raise
+        finally:
+            self.reserva_admissao = False
+
+    def _agendar_enriquecimento(
+        self, engine: Engine, places: list[Place], concorrencia: int
+    ) -> None:
         if not places:
             self.status = "completed"
             self.mensagem = "Nenhum lead pendente de enriquecimento."
@@ -358,7 +420,7 @@ class TaskManager:
             self.total = 0
             self.porcentagem = 100
             self.encerrado_em = agora_utc()
-            return True
+            return
 
         self.total = len(places)
         self.progresso_atual = 0
@@ -373,7 +435,6 @@ class TaskManager:
                 concorrencia=concorrencia,
             )
         )
-        return True
 
     async def _executar_enriquecimento(
         self,
@@ -399,10 +460,26 @@ class TaskManager:
                 ao_progredir=ao_progredir,
             )
 
-            with abrir_sessao(engine) as sessao:
-                for p in processados:
-                    salvar_place_enriquecido(sessao, p)
-                    afetados.add(p.place_id)
+            def salvar() -> tuple[set[str], Exception | None]:
+                salvos: set[str] = set()
+                try:
+                    with abrir_sessao(engine) as sessao:
+                        for p in processados:
+                            salvar_place_enriquecido(sessao, p)
+                            salvos.add(p.place_id)
+                except Exception as erro:
+                    return salvos, erro
+                return salvos, None
+
+            persistidos, cancelada = await _concluir_preparacao(
+                asyncio.create_task(asyncio.to_thread(salvar))
+            )
+            salvos, erro_persistencia = persistidos
+            afetados.update(salvos)
+            if erro_persistencia is not None:
+                raise erro_persistencia
+            if cancelada:
+                raise asyncio.CancelledError
 
             self.status = "completed"
             self.porcentagem = 100

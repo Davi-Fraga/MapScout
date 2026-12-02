@@ -16,6 +16,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   timeout: 90_000,
+  expect: { timeout: process.env.MAPSCOUT_CLOUD_ARTIFICIAL === '1' ? 15_000 : 5_000 },
   outputDir,
   reporter: [['list'], ['json', { outputFile: `${outputDir}/results.json` }]],
   use: {

@@ -2,17 +2,38 @@ services:
   - type: web
     name: mapscout
     env: docker
-    # O plano free nao garante persistencia do SQLite.
+    # Referencia do servico EXISTENTE; nao aplicar como criacao/recriacao.
+    # Entrypoint incluido na imagem; ingress/backup continuam gates externos.
     plan: free
-    region: oregon
-    healthCheckPath: /login
+    region: virginia
+    branch: codex/preparacao-deploy
+    numInstances: 1
+    healthCheckPath: /health
     autoDeploy: false
+    dockerCommand: python scripts/start_render_artificial.py
     envVars:
+      - key: PYTHON_DOTENV_DISABLED
+        value: "1"
+      - key: MAPSCOUT_MODO_REVISAO
+        value: consulta
+      - key: MAPSCOUT_TETO_CHAMADAS_DIA
+        value: "0"
+      - key: MAPSCOUT_SCHEDULER
+        value: desativado
+      - key: MAPSCOUT_INTERFACE_PRINCIPAL
+        value: react
+      - key: DATABASE_URL
+        sync: false
+      - key: MAPSCOUT_POSTGRES_SCHEMA
+        sync: false
+      - key: MAPSCOUT_POSTGRES_REVIEW_DATABASE
+        sync: false
       - key: MAPSCOUT_USERS
         sync: false
       - key: MAPSCOUT_SECRET_KEY
-        generateValue: true
-      - key: GOOGLE_MAPS_API_KEY
         sync: false
-      - key: OPENAI_API_KEY
+      # Sem defaults: politica do ingress ainda precisa de comprovacao.
+      - key: FORWARDED_ALLOW_IPS
+        sync: false
+      - key: MAPSCOUT_RENDER_PROXY_POLICY
         sync: false
