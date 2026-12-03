@@ -26,6 +26,19 @@ distribuido. Guia publicavel de execucao: [validacao local](docs/DEPLOY_LOCAL.md
 
 ## Estado atual
 
+**03/12/2026 — Render artificial publicado e verificado.**
+SHA6bb0636 Live, branch de preparação, Auto-Deploy Off, consulta/quota0/
+scheduler off/lifespan off/worker1. HTTPS, autenticação, cookies, Origin,
+allowlist e jornada real Chrome desktop/mobile aprovados. Corrigido formato
+da CA pública salvo sem delimitadores; primeiro preflight falhou fechado.
+Restart efetivo preservou sessão e catálogo. Mediana HTTP aquecida389,31ms
+em três leituras de32 oportunidades artificiais; não é prova de escala ou
+cold start. Suítes completas02/12 permanecem válidas para o mesmo código,
+sem alegar repetição hoje. Rollback compatível ainda em ensaio neste checkpoint.
+Timeout nativo PostgreSQL/Docker Linux indisponível hoje não foi contornado;
+restore completo anterior preservado. Dados reais e produção operacional
+permanecem NO-GO. [Relatório](docs/RENDER_ARTIFICIAL_PUBLICADO_20261203.md).
+
 **02/12/2026 — alternativa de ingresso Render aprovada e recuperação atualizada.**
 Implementado perfil de origem fixa, Host estrito, cookies Secure, forwarded
 headers ignorados e limite global10 logins/minuto. Configuração incompleta
