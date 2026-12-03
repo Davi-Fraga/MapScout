@@ -23,50 +23,48 @@ def entrypoint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Iterator[dict[str, Any]]:
     # Isolar inclusive as variaveis artificiais da fixture global do projeto.
-    with monkeypatch.context() as patch:
-        for key in tuple(os.environ):
-            patch.delenv(key)
-        ca = tmp_path / "public-ca.pem"
-        ca.write_text("CA publica artificial", encoding="ascii")
-        values = {
-            "PYTHON_DOTENV_DISABLED": "1",
-            "MAPSCOUT_MODO_REVISAO": "consulta",
-            "MAPSCOUT_SCHEDULER": "desativado",
-            "MAPSCOUT_INTERFACE_PRINCIPAL": "react",
-            "MAPSCOUT_TETO_CHAMADAS_DIA": "0",
-            "MAPSCOUT_POSTGRES_SCHEMA": "artificial_app",
-            "MAPSCOUT_POSTGRES_REVIEW_DATABASE": "artificial",
-            "MAPSCOUT_SECRET_KEY": "assinatura-artificial-exclusiva-de-teste",
-            "MAPSCOUT_USERS": "artificial:senha-artificial",
-            "PORT": "10000",
-            # TEST-NET, nao sao IPs do Render nem recomendacao de configuracao.
-            "FORWARDED_ALLOW_IPS": "192.0.2.10,2001:db8::10/128",
-            "MAPSCOUT_RENDER_PROXY_POLICY": "validated-for-existing-service",
-        }
-        from sqlalchemy import URL
+    # Uma unica pilha de undo evita restaurar valores do perfil apos o teardown.
+    patch = monkeypatch
+    for key in tuple(os.environ):
+        patch.delenv(key)
+    ca = tmp_path / "public-ca.pem"
+    ca.write_text("CA publica artificial", encoding="ascii")
+    values = {
+        "PYTHON_DOTENV_DISABLED": "1",
+        "MAPSCOUT_MODO_REVISAO": "consulta",
+        "MAPSCOUT_SCHEDULER": "desativado",
+        "MAPSCOUT_INTERFACE_PRINCIPAL": "react",
+        "MAPSCOUT_TETO_CHAMADAS_DIA": "0",
+        "MAPSCOUT_POSTGRES_SCHEMA": "artificial_app",
+        "MAPSCOUT_POSTGRES_REVIEW_DATABASE": "artificial",
+        "MAPSCOUT_SECRET_KEY": "assinatura-artificial-exclusiva-de-teste",
+        "MAPSCOUT_USERS": "artificial:senha-artificial",
+        "PORT": "10000",
+        "MAPSCOUT_RENDER_PROXY_POLICY": "fixed-origin-no-forwarded-v1",
+        "MAPSCOUT_PUBLIC_ORIGIN": "https://mapscout.onrender.com",
+    }
+    from sqlalchemy import URL
 
-        values["DATABASE_URL"] = URL.create(
-            "postgresql+psycopg",
-            username="artificial_runtime",
-            password="segredo-artificial",
-            host="db.example.invalid",
-            database="artificial",
-            query={"sslmode": "verify-full", "sslrootcert": str(ca)},
-        ).render_as_string(hide_password=False)
-        for key, value in values.items():
-            patch.setenv(key, value)
-        patch.setattr(
-            socket.socket, "connect", Mock(side_effect=AssertionError("Rede"))
-        )
-        patch.setattr(ssl, "create_default_context", Mock())
-        patch.setattr(sys, "argv", [str(SCRIPT)])
-        # Uma importacao acidental da aplicacao falha inclusive no caminho valido.
-        patch.setitem(sys.modules, "mapscout.web.app", None)
-        from sqlalchemy.engine import Engine
+    values["DATABASE_URL"] = URL.create(
+        "postgresql+psycopg",
+        username="artificial_runtime",
+        password="segredo-artificial",
+        host="db.example.invalid",
+        database="artificial",
+        query={"sslmode": "verify-full", "sslrootcert": str(ca)},
+    ).render_as_string(hide_password=False)
+    for key, value in values.items():
+        patch.setenv(key, value)
+    patch.setattr(socket.socket, "connect", Mock(side_effect=AssertionError("Rede")))
+    patch.setattr(ssl, "create_default_context", Mock())
+    patch.setattr(sys, "argv", [str(SCRIPT)])
+    # Uma importacao acidental da aplicacao falha inclusive no caminho valido.
+    patch.setitem(sys.modules, "mapscout.web.app", None)
+    from sqlalchemy.engine import Engine
 
-        patch.setattr(Engine, "connect", Mock(side_effect=AssertionError("Banco")))
-        assert SCRIPT.is_file(), "Entrypoint ARTIFICIAL ainda nao implementado"
-        yield runpy.run_path(str(SCRIPT))
+    patch.setattr(Engine, "connect", Mock(side_effect=AssertionError("Banco")))
+    assert SCRIPT.is_file(), "Entrypoint ARTIFICIAL ainda nao implementado"
+    yield runpy.run_path(str(SCRIPT))
 
 
 def test_exec_substitui_processo_com_argumentos_fixos(
@@ -92,9 +90,7 @@ def test_exec_substitui_processo_com_argumentos_fixos(
             "1",
             "--lifespan",
             "off",
-            "--proxy-headers",
-            "--forwarded-allow-ips",
-            "192.0.2.10,2001:db8::10/128",
+            "--no-proxy-headers",
         ],
     )
 
@@ -142,7 +138,7 @@ def test_quota_bruta_sem_fallback(
         "MAPSCOUT_USERS",
         "DATABASE_URL",
         "PORT",
-        "FORWARDED_ALLOW_IPS",
+        "MAPSCOUT_PUBLIC_ORIGIN",
         "MAPSCOUT_RENDER_PROXY_POLICY",
     ],
 )
@@ -172,6 +168,7 @@ def test_ambiente_incompleto_recusado(
         ("MAPSCOUT_POSTGRES_SCHEMA", "public"),
         ("MAPSCOUT_POSTGRES_REVIEW_DATABASE", "outro"),
         ("MAPSCOUT_RENDER_PROXY_POLICY", "unverified"),
+        ("MAPSCOUT_RENDER_PROXY_POLICY", "validated-for-existing-service"),
         ("FORWARDED_ALLOW_IPS", "*"),
         ("FORWARDED_ALLOW_IPS", "0.0.0.0/0"),
         ("FORWARDED_ALLOW_IPS", "::/0"),
@@ -203,14 +200,51 @@ def test_valores_inseguros_recusados(
         "UVICORN_RELOAD",
         "UVICORN_WORKERS",
         "UVICORN_ENV_FILE",
+        "FORWARDED_ALLOW_IPS",
     ],
 )
-@pytest.mark.parametrize("value", ["", "0", "segredo-artificial"])
+@pytest.mark.parametrize("value", ["", " ", "0", "segredo-artificial", "192.0.2.10"])
 def test_variaveis_proibidas_inclusive_vazias(
     key: str, value: str, entrypoint: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(key, value)
     with pytest.raises(RuntimeError):
+        entrypoint["validar_ambiente"]()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://mapscout.onrender.com",
+        "https://other.onrender.com",
+        "https://mapscout.onrender.com/",
+        "https://mapscout.onrender.com:443",
+        "https://mapscout.onrender.com.evil.invalid",
+        "https://user@mapscout.onrender.com",
+        " https://mapscout.onrender.com",
+        "https://mapscout.onrender.com ",
+    ],
+)
+def test_origem_publica_exige_literal(
+    origin: str, entrypoint: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAPSCOUT_PUBLIC_ORIGIN", origin)
+    with pytest.raises((RuntimeError, ValueError)):
+        entrypoint["validar_ambiente"]()
+
+
+@pytest.mark.parametrize(
+    "origin", [None, "http://mapscout.onrender.com", "https://other.invalid"]
+)
+def test_origem_efetiva_revalidada(
+    origin: str | None,
+    entrypoint: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mapscout.config as config
+
+    monkeypatch.setattr(config, "origem_publica_fixa", lambda: origin)
+    with pytest.raises(RuntimeError, match="Configuracao efetiva"):
         entrypoint["validar_ambiente"]()
 
 

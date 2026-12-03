@@ -17,13 +17,17 @@ def origem_valida(request: Request) -> bool:
         if len(request.headers.getlist("origin")) != 1:
             return False
         valor = request.headers.get("origin", "")
+        fixa = request.scope.get("mapscout.public_origin")
+        if fixa is not None and valor != fixa:
+            return False
         if any(ord(c) <= 32 or ord(c) == 127 for c in valor):
             return False
         origem = urlsplit(valor)
+        esperado = urlsplit(fixa or str(request.base_url))
         return (
             origem.scheme in {"http", "https"}
-            and origem.scheme == request.url.scheme
-            and origem.netloc == request.url.netloc
+            and origem.scheme == esperado.scheme
+            and origem.netloc == esperado.netloc
             and origem.username is None
             and origem.password is None
             and origem.path in {"", "/"}

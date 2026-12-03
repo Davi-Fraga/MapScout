@@ -26,7 +26,12 @@ from mapscout.auth import (
     validar_token_sessao,
     verificar_credenciais,
 )
-from mapscout.config import interface_principal, modo_revisao, scheduler_ativado
+from mapscout.config import (
+    interface_principal,
+    modo_revisao,
+    origem_publica_fixa,
+    scheduler_ativado,
+)
 from mapscout.db.models import Place, StatusLead
 from mapscout.db.readiness import validar_banco_preparado
 from mapscout.db.repo import (
@@ -61,8 +66,9 @@ from mapscout.web.automacoes import (
     criar_router_automacoes,
     validar_execucao_rotina,
 )
-from mapscout.web.cookies import definir_cookie_sessao
+from mapscout.web.cookies import cookie_seguro, definir_cookie_sessao
 from mapscout.web.entrada import destino_react, filtros_entrada
+from mapscout.web.ingress import PublicIngressMiddleware
 from mapscout.web.operacoes import (
     EnriquecimentoRequest,
     VarreduraRequest,
@@ -104,6 +110,7 @@ if modo_revisao() != MODO_REVISAO:
     )
 INTERFACE_PRINCIPAL = interface_principal()
 SCHEDULER_ATIVADO = scheduler_ativado()
+ORIGEM_PUBLICA_FIXA = origem_publica_fixa()
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
@@ -167,7 +174,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 headers={"Cache-Control": "no-store"},
             )
         if request.method == "POST" and caminho in {"/login", "/api/v1/login"}:
-            ip = request.client.host if request.client else "desconhecido"
+            ip = (
+                "global-public-ingress"
+                if request.scope.get("mapscout.public_origin")
+                else request.client.host
+                if request.client
+                else "desconhecido"
+            )
             espera = login_limiter.tentar(ip)
             if espera:
                 return Response(
@@ -250,6 +263,7 @@ app.add_middleware(
     routes=app.routes,
     frontend=FRONTEND_DIR,
 )
+app.add_middleware(PublicIngressMiddleware, origin=ORIGEM_PUBLICA_FIXA)
 
 
 @app.get("/app", include_in_schema=False)
@@ -849,7 +863,7 @@ async def login_post(request: Request) -> Response:
         resposta = RedirectResponse(
             url="/legado" if INTERFACE_PRINCIPAL == "react" else "/", status_code=303
         )
-        definir_cookie_sessao(resposta, token, request.url.scheme == "https")
+        definir_cookie_sessao(resposta, token, cookie_seguro(request))
         return resposta
 
     return templates.TemplateResponse(

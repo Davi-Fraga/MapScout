@@ -1,8 +1,15 @@
 """Politica de cookie compartilhada pelo login HTML e JSON."""
 
-from fastapi import Response
+from fastapi import Request, Response
 
 from mapscout.auth import COOKIE_NAME
+
+
+def cookie_seguro(request: Request) -> bool:
+    """Mantem Secure no ingresso HTTPS fixo mesmo com transporte interno HTTP."""
+    return bool(request.scope.get("mapscout.public_origin")) or (
+        request.url.scheme == "https"
+    )
 
 
 def definir_cookie_sessao(resposta: Response, token: str, seguro: bool) -> None:

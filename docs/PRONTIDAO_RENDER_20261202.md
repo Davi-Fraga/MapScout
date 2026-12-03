@@ -83,6 +83,12 @@ O modo operacional genérico anterior não foi redefinido silenciosamente.
 
 ## Bloqueio1 — política do ingresso Render
 
+**Atualização posterior:** alternativa aprovada pelo usuário e implementada;
+backup atualizado também restaurado. Ver
+[continuação e gates atuais](RENDER_INGRESSO_FIXO_E_RECUPERACAO_20261202.md).
+Os parágrafos abaixo preservam o diagnóstico anterior à aprovação, sem mudar
+os resultados medidos naquela rodada. Ainda não houve deploy no Render.
+
 Fontes oficiais consultadas não forneceram faixas dos peers de ingresso
 aplicáveis ao serviço. IP de saída, Cloudflare, toda rede privada ou um peer
 observado não provam uma allowlist de proxies. Não foi usado wildcard nem

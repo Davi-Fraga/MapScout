@@ -21,24 +21,10 @@ def _exigir(nome: str, esperado: str | None = None) -> str:
     return valor
 
 
-def _validar_proxies() -> str:
-    # Atestacao operacional, nao descoberta nem prova automatica do provedor.
-    _exigir("MAPSCOUT_RENDER_PROXY_POLICY", "validated-for-existing-service")
-    bruto = _exigir("FORWARDED_ALLOW_IPS")
-    try:
-        for item in bruto.split(","):
-            if item != item.strip() or "%" in item:
-                raise ValueError
-            rede = ipaddress.ip_network(item, strict=True)
-            if (
-                rede.prefixlen == 0
-                or rede.network_address.is_unspecified
-                or rede.network_address.is_multicast
-            ):
-                raise ValueError
-    except ValueError:
-        raise RuntimeError("FORWARDED_ALLOW_IPS exige IPs/CIDRs restritos.") from None
-    return bruto
+def _validar_ingresso() -> None:
+    # Perfil literal autorizado; nao depende de atestacao ou IPs de proxies.
+    _exigir("MAPSCOUT_RENDER_PROXY_POLICY", "fixed-origin-no-forwarded-v1")
+    _exigir("MAPSCOUT_PUBLIC_ORIGIN", "https://mapscout.onrender.com")
 
 
 def _validar_banco() -> None:
@@ -125,6 +111,7 @@ def validar_ambiente() -> list[str]:
         "GOOGLE_PLACES_API_KEY",
         "PLACES_API_KEY",
         "MAPSCOUT_POSTGRES_ALLOW_SCHEMA_INIT",
+        "FORWARDED_ALLOW_IPS",
     }
     if any(
         nome in proibidas or nome.startswith(("PG", "UVICORN_", "OPENAI_"))
@@ -134,12 +121,13 @@ def validar_ambiente() -> list[str]:
     port = _exigir("PORT")
     if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
         raise RuntimeError("PORT exige inteiro entre 1 e 65535.")
-    proxies = _validar_proxies()
+    _validar_ingresso()
 
     from mapscout.auth import obter_chave_secreta, obter_usuarios_autorizados
     from mapscout.config import (
         interface_principal,
         modo_revisao,
+        origem_publica_fixa,
         scheduler_ativado,
         teto_chamadas_dia,
     )
@@ -152,6 +140,7 @@ def validar_ambiente() -> list[str]:
         or scheduler_ativado()
         or interface_principal() != "react"
         or teto_chamadas_dia() != 0
+        or origem_publica_fixa() != "https://mapscout.onrender.com"
     ):
         raise RuntimeError("Configuracao efetiva diverge do perfil ARTIFICIAL.")
     _validar_banco()
@@ -168,9 +157,7 @@ def validar_ambiente() -> list[str]:
         "1",
         "--lifespan",
         "off",
-        "--proxy-headers",
-        "--forwarded-allow-ips",
-        proxies,
+        "--no-proxy-headers",
     ]
 
 

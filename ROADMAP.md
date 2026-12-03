@@ -26,6 +26,24 @@ distribuido. Guia publicavel de execucao: [validacao local](docs/DEPLOY_LOCAL.md
 
 ## Estado atual
 
+**02/12/2026 — alternativa de ingresso Render aprovada e recuperação atualizada.**
+Implementado perfil de origem fixa, Host estrito, cookies Secure, forwarded
+headers ignorados e limite global10 logins/minuto. Configuração incompleta
+falha fechada; modos genéricos e allowlist preservados. Revisão independente
+corrigiu comparação normalizada de Origin. Suítes finais aprovadas: Ruff/format,
+Mypy152 arquivos, Pytest1464 aprovados/4 skips de symlink, Vitest268, build,
+ESLint/TypeScript/types e184 E2E desktop/mobile nos dois bancos e entradas.
+Corrigido vazamento entre fixtures de preflight/startup sem alterar produção.
+Imagem real comprovou login/cookie/Origin/Host/limite global/allowlist,
+worker1/lifespan off/sem forwarded headers, sem porta publicada.
+Conexão PostgreSQL nativa recuperada sem alteração de rede; causa anterior
+desconhecida. Backup atualizado34 leads/38 revisões, snapshot consistente,
+restore novo com16 tabelas (inclui marcador), sequências, ACLs e restart aprovados.
+Nenhum segredo existente do Render foi lido. Configuração privada/publicação
+pendentes dos gates e da etapa manual de credenciais no navegador. Dados reais0,
+sem Corte8, merge em main ou serviço pago.
+[Registro desta continuação](docs/RENDER_INGRESSO_FIXO_E_RECUPERACAO_20261202.md).
+
 **02/12/2026 — correção de concorrência e prontidão Render em execução aprovada.**
 Plano aprovado inclui commit/push na branch codex/preparacao-deploy e deploy
 artificial após os gates; não inclui dados reais, merge em main ou gastos.

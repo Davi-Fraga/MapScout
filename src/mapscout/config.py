@@ -12,6 +12,24 @@ RAIO_MINIMO_M = 300.0
 LIMIAR_SATURACAO = 55
 
 ModoRevisao = Literal["desativado", "consulta", "qualificacao"]
+RENDER_PUBLIC_ORIGIN = "https://mapscout.onrender.com"
+RENDER_INGRESS_POLICY = "fixed-origin-no-forwarded-v1"
+
+
+def origem_publica_fixa() -> str | None:
+    """Exige o perfil publico aprovado completo; outros ambientes ficam inalterados."""
+    policy = os.environ.get("MAPSCOUT_RENDER_PROXY_POLICY")
+    origin = os.environ.get("MAPSCOUT_PUBLIC_ORIGIN")
+    if policy is None and origin is None:
+        return None
+    if (
+        policy != RENDER_INGRESS_POLICY
+        or origin != RENDER_PUBLIC_ORIGIN
+        or os.environ.get("MAPSCOUT_MODO_REVISAO") != "consulta"
+        or "FORWARDED_ALLOW_IPS" in os.environ
+    ):
+        raise ValueError("Perfil de ingresso publico incompleto ou incompativel.")
+    return RENDER_PUBLIC_ORIGIN
 
 
 def modo_revisao() -> ModoRevisao:

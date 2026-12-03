@@ -32,8 +32,8 @@ services:
         sync: false
       - key: MAPSCOUT_SECRET_KEY
         sync: false
-      # Sem defaults: politica do ingress ainda precisa de comprovacao.
-      - key: FORWARDED_ALLOW_IPS
-        sync: false
+      # Origem fixa; forwarded headers ignorados pelo entrypoint.
       - key: MAPSCOUT_RENDER_PROXY_POLICY
-        sync: false
+        value: fixed-origin-no-forwarded-v1
+      - key: MAPSCOUT_PUBLIC_ORIGIN
+        value: https://mapscout.onrender.com

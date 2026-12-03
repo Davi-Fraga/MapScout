@@ -28,7 +28,7 @@ from mapscout.export import (
 )
 from mapscout.normalize.domain import dominio_registravel
 from mapscout.normalize.phone import normalizar_telefone
-from mapscout.web.cookies import definir_cookie_sessao
+from mapscout.web.cookies import cookie_seguro, definir_cookie_sessao
 from mapscout.web.exportacao import preparar_exportacao
 from mapscout.web.queries import (
     consultar_dashboard,
@@ -290,7 +290,7 @@ def criar_router(provedor_sessao: Callable[[], Iterator[Session]]) -> APIRouter:
             raise HTTPException(
                 status_code=503, detail="Autenticacao nao configurada."
             ) from erro
-        definir_cookie_sessao(response, token, request.url.scheme == "https")
+        definir_cookie_sessao(response, token, cookie_seguro(request))
         return SessaoResponse(usuario=usuario)
 
     @router.get("/sessao", response_model=SessaoResponse)
