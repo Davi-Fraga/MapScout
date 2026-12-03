@@ -1,5 +1,9 @@
 # Render: ingresso fixo aprovado e recuperação artificial — 02/12/2026
 
+Atualização em 03/12: publicação artificial, HTTPS, jornada pública, restart e
+rollback compatível executados. Ver [resultado posterior](RENDER_ARTIFICIAL_PUBLICADO_20261203.md).
+Os bloqueios abaixo representam o checkpoint histórico; dados reais seguem NO-GO.
+
 ## Escopo e autorização
 
 O usuário aprovou a alternativa de ingresso: origem pública fixa, Host estrito,

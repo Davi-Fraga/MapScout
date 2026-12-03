@@ -31,10 +31,15 @@ SHA6bb0636 Live, branch de preparação, Auto-Deploy Off, consulta/quota0/
 scheduler off/lifespan off/worker1. HTTPS, autenticação, cookies, Origin,
 allowlist e jornada real Chrome desktop/mobile aprovados. Corrigido formato
 da CA pública salvo sem delimitadores; primeiro preflight falhou fechado.
-Restart efetivo preservou sessão e catálogo. Mediana HTTP aquecida389,31ms
-em três leituras de32 oportunidades artificiais; não é prova de escala ou
+Restart efetivo preservou sessão,25 itens carregados e total32. Mediana HTTP aquecida389,31ms
+em três leituras da página com25 itens, total32 oportunidades artificiais; não é prova de escala ou
 cold start. Suítes completas02/12 permanecem válidas para o mesmo código,
-sem alegar repetição hoje. Rollback compatível ainda em ensaio neste checkpoint.
+sem alegar repetição hoje. Rollback Render real3b690b6→6bb0636 aprovado,
+sem restore, com sessão/página/total preservados; artefatos têm código funcional
+idêntico, não prova rollback de schema. Oito GETs com concorrência limitada
+passaram(210,68–875,96ms), sem alegar meta500ms sob carga. Comparação SELECT
+pós-restart e pós-rollback:16 tabelas/145 registros/13 sequências equivalentes ao backup;
+sequências por nome/last_value, sem is_called ou novo dump/restore.
 Timeout nativo PostgreSQL/Docker Linux indisponível hoje não foi contornado;
 restore completo anterior preservado. Dados reais e produção operacional
 permanecem NO-GO. [Relatório](docs/RENDER_ARTIFICIAL_PUBLICADO_20261203.md).

@@ -34,12 +34,18 @@ do sistema operacional do provedor nem prova de coordenação distribuída.
 
 - HTTPS público com validação normal de certificado, sem bypass.
 - Bootstrap consulta; sessão 401 antes de login e 200 após login válido.
-- Origin ausente/incorreto rejeitado no login e logout; credenciais inválidas 401.
+- Origin incorreto ou com barra final rejeitado no login; Origin ausente/incorreto
+  rejeitado no logout; credenciais inválidas 401. Ausência de Origin no login
+  está coberta pelas suítes anteriores, não por este probe público.
 - Cookie host-only, Secure, HttpOnly e SameSite=Lax.
 - Cabeçalhos X-Forwarded falsos não substituem a origem fixa configurada.
 - Catálogo, filtros, paginação, detalhe, acompanhamento e relatos humanos.
-- Allowlist nega operações, geração, exportação e mutações fora de consulta.
-  Probes negativos usam payloads vazios e conferência prévia do modo restrito.
+- Probes públicos da allowlist negaram dashboard, operações, override de método,
+  avaliação, qualificação, eventos, notas, status, coleta e enriquecimento.
+  Probes HTTP negativos de mutação usam payloads vazios e conferência prévia
+  do modo restrito; o E2E também envia confirmação em um teste de avaliação
+  negada. Geração/exportação continuam fora da allowlist, sem probes específicos
+  dessas duas rotas nesta rodada pública.
 - Histórico conferido antes/depois dos probes, sem mudança.
 - Logout protegido e sessão 401 após logout.
 - Chrome real desktop e mobile: login, página 2 do catálogo filtrado, detalhe,
@@ -47,8 +53,12 @@ do sistema operacional do provedor nem prova de coordenação distribuída.
   ausência de formulários de escrita/canais de contato, recuperação de rota
   negada e logout. Nenhuma requisição externa da jornada foi observada.
 - Reinício real pelo Render, evento às 09:32 BRT: mesma sessão autenticada
-  continuou válida, health 200 e catálogo integralmente idêntico após reinício.
-- Entrada `/` respondeu 303 para `/app`.
+  continuou válida, health 200, os 25 itens da página 1 e o total de 32
+  oportunidades permaneceram idênticos após reinício. A comparação de todo
+  o banco foi executada separadamente por SQL, descrita abaixo.
+- Entrada `/` respondeu 303. O probe inicial conferiu apenas o prefixo;
+  verificação GET final após rollback registrou o destino exato
+  `/app/oportunidades`, health 200 e bootstrap consulta, com TLS normal.
 
 Uma primeira execução do navegador falhou antes de abrir Chrome: o harness
 privado não repassava PROGRAMFILES. Corrigido somente o harness para localizar
@@ -99,18 +109,67 @@ Docker global; causa do timeout permanece desconhecida. A prova de restore
 de 02/12 não é apresentada como reexecutada hoje. O reinício real do Render
 com catálogo e sessão preservados foi testado separadamente.
 
-## Rollback e pendências neste checkpoint
+Comparação pós-restart em 03/12 às 09:35:28 BRT via conector, exclusivamente
+SELECT: 16/16 tabelas, 145 registros e 13 sequências equivalentes ao baseline
+do dump anterior. Confirmados 34 leads fictícios e 38 revisões. Arrays,
+booleanos e null preservados; normalizadas apenas representações equivalentes
+de timestamps/números. Sequências comparadas por nome e last_value; is_called
+não foi revalidado. Isso não constitui novo backup/restore, inspeção de DDL
+ou nova prova de ACLs.
+Nova comparação exclusivamente SELECT após rollback, às 09:40:55 BRT,
+repetiu os mesmos resultados: 16 tabelas/145 registros/13 sequências sem
+diferenças frente ao baseline, com as mesmas limitações descritas acima.
+
+## Rollback efetivamente ensaiado
 
 `6bb0636` é o primeiro artefato conhecido compatível com o ingresso atual e
 schema PostgreSQL. Não retornar cegamente ao antigo main/SQLite.
-Ensaio pendente: publicar uma revisão exclusivamente documental, comprovar que
-o código funcional é idêntico, retornar ao artefato conhecido `6bb0636` e
-revalidar saúde/sessão/catálogo. Isso ensaia rollback entre artefatos com código
-e schema compatíveis; não prova rollback de mudanças futuras de schema.
+Publicada a revisão exclusivamente documental `3b690b6`, deploy
+`dep-dc8m4qlg1s2s73adkb40`, Live às 09:37 BRT. Git diff comprovou que somente
+ROADMAP e este relatório diferem do artefato anterior; código, dependências e
+schema são idênticos. Pela ação Rollback do Render foi selecionado o deploy
+conhecido `dep-dc8lukutlv9c73dbd7m0`. A interface confirmou ausência de mudanças
+de configuração desde ele. Retorno real `dep-dc8m5s6c6qcc73fep5t0`, fonte
+`6bb0636`, iniciado às 09:39 e Live às 09:40 BRT, sem restauração do banco.
+
+Probe com sessão somente em memória: health 200, mesma sessão válida após
+rollback, página 1 com os mesmos 25 itens e total de 32 oportunidades, logout
+204 e sessão 401 após logout. Antes do retorno passaram oito GETs concorrentes
+limitados a quatro threads, alternando catálogo e sessão: todos 200; duração
+individual 210,68–875,96 ms. É uma verificação limitada de disponibilidade e
+consistência, não prova de saturação, escala ou cumprimento de 500 ms sob carga.
+O cenário de saturação local anterior permanece registrado separadamente.
+
+Esse ensaio comprova o mecanismo de retorno entre artefatos compatíveis com
+código funcional idêntico; não prova rollback de alterações futuras de código,
+dependências, configurações incompatíveis ou schema. O serviço termina no
+artefato funcional conhecido `6bb0636`; o commit documental mais recente no
+Git não exige novo deploy, com Auto-Deploy Off.
 
 Falha crítica requer suspender o serviço; não habilitar operações para contornar
 restrições. Backup recuperável e restart não são, isoladamente, rollback de versão.
 Dados reais, coleta, R1–R6, Corte 8 e deploy operacional irrestrito seguem bloqueados.
+
+## Operação e próximos gates
+
+- Consultar somente fixtures artificiais em `/app`, usando a identidade fictícia
+  configurada pelo operador. Não reutilizar credenciais pessoais.
+- Preservar Auto-Deploy Off, branch de preparação e perfil artificial. Não usar
+  deploy latest indiscriminadamente nem selecionar o antigo main/SQLite.
+- Para nova publicação, registrar SHA, checar compatibilidade de schema/config,
+  preparar backup recuperável e repetir saúde, sessão, Origin e jornada afetada.
+- Se falhar: retornar exclusivamente a artefato compatível conhecido; se isso
+  não estiver comprovado, suspender o serviço. Não restaurar sobre a única base.
+- Free pode suspender por inatividade; cold start/suspensão automática não
+  foram ensaiados. Não houve prova de egress negado no ambiente Render.
+- Coleta real exige resolver o gate de fonte/uso/retenção e consumo compatível
+  com R$0. Quota zero e ausência da chave externa permanecem neste ambiente.
+- Falha da `.venv` Windows e acesso PostgreSQL nativo intermitente permanecem
+  pendências independentes; nenhum reparo ou mudança de rede foi feito hoje.
+
+Parecer: GO para o serviço artificial autenticado neste perfil; NO-GO para
+dados reais e produção operacional. O deploy técnico concluído não é autorização
+para contatar empresas, importar dados ou reabrir operações comerciais.
 
 Evidências detalhadas e credenciais artificiais permanecem em diretórios privados
 fora do Git; somente resultados sanitizados são distribuídos neste relatório.

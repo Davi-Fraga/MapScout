@@ -1,5 +1,8 @@
 # Prontidão operacional para Render — 02/12/2026
 
+Estado posterior em 03/12: [deploy artificial e verificações executadas](RENDER_ARTIFICIAL_PUBLICADO_20261203.md).
+Preservado abaixo o diagnóstico histórico, sem transformar o GO artificial em GO para dados reais.
+
 Plano aprovado: [execução e fronteiras](superpowers/plans/2026-12-02-prontidao-render-e-dados-reais.md).
 Situação: correção integrada validada; gates externos de publicação bloqueados.
 Deploy artificial e dados reais continuam com gates independentes.
